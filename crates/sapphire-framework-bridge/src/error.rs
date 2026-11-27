@@ -66,5 +66,24 @@ pub enum Error {
     Peer(String),
 }
 
+/// The peer layer's errors, as the bridge's own variants of the same name.
+///
+/// The peer layer was lifted out of this crate (#442); its variants are the ones the bridge
+/// had, so code that matched on them still does.
+impl From<sapphire_framework_net::Error> for Error {
+    fn from(err: sapphire_framework_net::Error) -> Error {
+        use sapphire_framework_net::Error as Net;
+        match err {
+            Net::Io(e) => Error::Io(e),
+            Net::Registry(e) => Error::Registry(e),
+            Net::Format(m) => Error::Format(m),
+            Net::Unauthorized(m) => Error::Unauthorized(m),
+            Net::Config(m) => Error::Config(m),
+            Net::Protocol(m) => Error::Protocol(m),
+            Net::Peer(m) => Error::Peer(m),
+        }
+    }
+}
+
 /// Convenience alias for bridge results.
 pub type Result<T> = std::result::Result<T, Error>;

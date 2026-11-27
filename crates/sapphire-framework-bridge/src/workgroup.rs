@@ -495,7 +495,6 @@ impl Workgroup {
 mod tests {
     use super::*;
     use crate::dir::BridgeDir;
-    use crate::net::NetConfig;
 
     const NODE_A: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
     const NODE_B: &str = "b1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -635,7 +634,7 @@ mod tests {
     #[test]
     fn net_configuration_defaults_to_waking_owners() {
         let (_tmp, dir) = bridge_dir();
-        let net = NetConfig::load(&dir.config_toml()).unwrap();
+        let net = crate::net::load(&dir.config_toml()).unwrap();
         assert!(net.wake_on_sync);
         assert!(net.discovery);
         assert!(net.relays.is_empty());

@@ -289,7 +289,7 @@ async fn dial(bridge: &Bridge, workspace_id: GrainId, device_id: GrainId) -> Res
     // peer, and dialing one would hand this app server a stream that is dropped on arrival.
     workgroup.authorize(&node_id)?;
 
-    bridge.transport().open(&node_id, workspace_id).await
+    Ok(bridge.transport().open(&node_id, workspace_id).await?)
 }
 
 /// `Accept`: hand the app server the stream an [`IncomingParams`] announcement named.

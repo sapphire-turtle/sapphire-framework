@@ -23,8 +23,6 @@ use sapphire_bridge_api::{
 use sapphire_bridge_client::BridgeClient;
 use sapphire_ipc::Endpoint;
 
-#[cfg(feature = "node")]
-use crate::NetConfig;
 use crate::embed_settings;
 use crate::error::{Error, Result};
 use crate::status::StatusFile;
@@ -568,11 +566,11 @@ fn raise_open_file_limit() {
 async fn build_bridge(dir: BridgeDir, version: &'static str) -> Result<Bridge> {
     // Read once, and hand the same configuration to the bridge: it would otherwise read
     // `[net]` again when it starts its loops, and the two reads could disagree.
-    let net = NetConfig::load(&dir.config_toml())?;
-    // The workgroup's published `[net]` is read inside `new_with_relays`, so a
+    let net = crate::net::load(&dir.config_toml())?;
+    // The workgroup's published `[net]` is read inside `bind_for_workgroup`, so a
     // publish that landed between the two reads is not split across them either.
     let transport = Arc::new(
-        crate::iroh::IrohTransport::new_with_relays(
+        crate::iroh::bind_for_workgroup(
             &dir.node_key(),
             &net,
             crate::workgroup::Workgroup::open(&dir)?.as_ref(),
@@ -1071,7 +1069,7 @@ async fn workspace_list(version: &str) -> Result<i32> {
 /// This host's node id, from `node.key`, creating the key if this is the first time.
 #[cfg(feature = "node")]
 fn this_node_id(dir: &BridgeDir) -> Result<String> {
-    crate::iroh::load_or_create_node_id(&dir.node_key())
+    Ok(crate::iroh::load_or_create_node_id(&dir.node_key())?)
 }
 
 /// Without the `node` feature there is no key to derive a node id from.

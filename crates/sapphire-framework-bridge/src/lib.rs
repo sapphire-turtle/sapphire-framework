@@ -66,9 +66,7 @@ pub use pairing::{JoinRequest, JoinResponse, PAIR_ALPN, admit, join as join_pair
 pub use peer::{BoxedStream, Inbound, PeerStream, PeerTransport, StreamRequest};
 #[cfg(any(test, feature = "test-util"))]
 pub use peer::{LoopbackNetwork, LoopbackTransport};
-#[cfg(feature = "embedded-relay")]
-pub use relay::EmbeddedRelay;
-pub use relay::{EmbeddedRelayConfig, RelayConfig, TlsConfig, relays};
+pub use relay::{RelayConfig, merge_relays, relays};
 pub use routes::{Route, RouteTable};
 pub use status::{PeerStatus, STATUS_INTERVAL, StatusFile, StatusSource, StatusWriter};
 #[cfg(any(test, feature = "test-util"))]
@@ -296,7 +294,7 @@ impl Bridge {
             Some(net) => net,
             // Read up front rather than at the first peer request, so an unreadable file is
             // reported when the bridge starts.
-            None => NetConfig::load(&self.dir.config_toml())?,
+            None => crate::net::load(&self.dir.config_toml())?,
         };
         Arc::new(self).run_shared(net).await
     }

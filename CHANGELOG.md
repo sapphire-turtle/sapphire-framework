@@ -16,6 +16,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- `AppContext::protocol_prefix_override` and `protocol_prefix()` (#442): the prefix of an app's sync ALPNs, the app name unless overridden, checked at compile time for a `static` context.
+- The device ledger's home in the workspace, `.<app>/devices/` (`DEVICES_DIR`): file tools may not change it (`Error::ProtectedPath`, as for `.<app>/api_keys/`), and sync keeps no conflict copies there — the newest record wins, as under `.<app>/embedded/`.
 - `sapphire-framework-net`, the peer layer lifted out of the bridge (#442, step 1): the transport (`PeerTransport`, `IrohTransport` behind the `iroh` feature, the loopback behind `test-util`), pairing and invites, Hello, the primary-device election, availability tiers and the relay merge (`merge_relays`). `pairing::admit` takes the ledger and the group's id and name (`Group`) rather than a workgroup. No wire format changes.
 
 ## [0.29.1] - 2026-11-20

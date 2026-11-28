@@ -54,6 +54,9 @@ fn category_root(app_name: &str, category: &str, platform_root: Option<PathBuf>)
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// The longest protocol prefix: what keeps `<prefix>/hello/1` within an ALPN's 255 bytes.
+pub const MAX_PROTOCOL_PREFIX: usize = 255 - "/hello/1".len();
+
 /// Application-wide context shared across all [`Workspace`](crate::Workspace) instances.
 ///
 /// Holds the `app_name` (used for the marker directory) and the cache / data /
@@ -95,6 +98,9 @@ pub struct AppContext {
     /// Default: `false` — any path that resolves outside the workspace root
     /// returns [`Error::PathEscapesWorkspace`](crate::Error::PathEscapesWorkspace).
     allow_external_paths: bool,
+    /// The prefix of this app's sync ALPNs, when it is not [`app_name`](Self::app_name):
+    /// see [`protocol_prefix`](Self::protocol_prefix).
+    protocol_prefix: Option<&'static str>,
     /// App-specific cache directory (resolved by [`init`](Self::init) or set
     /// via [`set_cache_dir`](Self::set_cache_dir)).
     cache_dir: OnceLock<PathBuf>,
@@ -113,6 +119,7 @@ impl AppContext {
         Self {
             app_name,
             allow_external_paths: false,
+            protocol_prefix: None,
             cache_dir: OnceLock::new(),
             data_dir: OnceLock::new(),
             config_dir: OnceLock::new(),
@@ -256,6 +263,31 @@ impl AppContext {
         self
     }
 
+    /// Speak sync under `prefix` rather than under the app name.
+    ///
+    /// The prefix namespaces the app's ALPNs (`<prefix>/pair/1`, `<prefix>/hello/1`,
+    /// `<prefix>/ws/2`), so two apps on one network never reach each other. The sapphire
+    /// apps keep the default, their names being distinctive; an app with a generic name
+    /// (`photos`) sets one unlikely to collide, such as `example.org/photos`.
+    ///
+    /// It is the app's wire identity: changing it splits the app from every device still
+    /// using the old one. It must be non-empty and at most [`MAX_PROTOCOL_PREFIX`] bytes,
+    /// which a `static` context checks at compile time.
+    pub const fn protocol_prefix_override(mut self, prefix: &'static str) -> Self {
+        assert!(!prefix.is_empty(), "the protocol prefix is empty");
+        assert!(
+            prefix.len() <= MAX_PROTOCOL_PREFIX,
+            "the protocol prefix is too long for an ALPN"
+        );
+        self.protocol_prefix = Some(prefix);
+        self
+    }
+
+    /// The prefix of this app's sync ALPNs: the override, or the app name.
+    pub fn protocol_prefix(&self) -> &'static str {
+        self.protocol_prefix.unwrap_or(self.app_name)
+    }
+
     /// Returns `true` if external (out-of-workspace) file access is permitted.
     pub fn allows_external_paths(&self) -> bool {
         self.allow_external_paths
@@ -385,6 +417,16 @@ impl AppContext {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_protocol_prefix_is_the_app_name_unless_overridden() {
+        static PLAIN: AppContext = AppContext::new("sapphire-journal");
+        static OWN: AppContext =
+            AppContext::new("photos").protocol_prefix_override("example.org/photos");
+        assert_eq!(PLAIN.protocol_prefix(), "sapphire-journal");
+        assert_eq!(OWN.protocol_prefix(), "example.org/photos");
+        assert_eq!(OWN.app_name, "photos");
+    }
+
     use super::*;
     use crate::app_dirs::AppKind;
     use crate::test_env::TestEnv;

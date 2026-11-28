@@ -140,14 +140,15 @@ where
         .with_route(route::<S, Empty, _, _>(
             tool(
                 "device_list",
-                "List the workgroup's devices: name, id, election priority and whether each \
-                 is online.",
+                "List the workspace's devices: name, id, election priority, whether each \
+                 is retired and which one is this device.",
                 None,
             )
             .annotate(read_only()),
             |ctx, Empty {}| async move {
-                let peers = ctx.bridge().await?.peers().await.map_err(Error::Bridge)?;
-                json(&peers.peers)
+                let listed: proto::DeviceListResult =
+                    ctx.call(proto::DEVICE_LIST, serde_json::json!({})).await?;
+                json(&listed.devices)
             },
         ))
 }

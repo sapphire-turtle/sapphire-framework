@@ -250,7 +250,9 @@ redb のキャッシュは排他ロックで 1 プロセスしか開けない。
 | ワークスペースのファイル | そのアプリのサーバ |
 | retrieve / track / アプリ固有のキャッシュ | 同じ |
 | レプリカストア（`sync.redb`） | 同じ |
-| デバイスの同一性（`node.key`）・workgroup 台帳・ペアリング | bridge |
+| アプリのエンドポイント（`<data dir>/node.key`）・招待・ペアリング・Hello | 同じ（#442） |
+| デバイス台帳（`{root}/.{app}/devices/`、ワークスペースと同期） | 同じ（#442） |
+| 埋め込みモデル・中継される bridge 系ページ | bridge（#442 の手順 3・4 まで） |
 
 つまり各アプリの **サーバ** がワークスペースを所有する。CLI・stdio MCP・desktop は
 `sapphire-framework-ipc` 経由でサーバに接続する（UDS / named pipe / プロセス内キャリア上の
@@ -260,8 +262,10 @@ NDJSON JSON-RPC。**同一 OS ユーザー前提でトークンなし** — Unix
 サーバを起動しない — サーバが無ければそれを報告して exit 1（start-on-demand と
 `SpawnConfig` / idle-exit は廃止。起動するのは `serve` とサービスマネージャだけ）。
 骨格は `AppServer`（`workspace.*` 名前空間は framework 所有、アプリは `<app>.<method>` を追加）。
-CLI は全アプリ共通のフラット語彙 `serve` / `status` / `service` / `workspace` / `workgroup` /
-`device` を `FrameworkCommand` として自分のサブコマンドの隣に flatten する（issue #142）。
+CLI は全アプリ共通のフラット語彙 `serve` / `status` / `service` / `workspace` / `device` /
+`api-key` を `FrameworkCommand` として自分のサブコマンドの隣に flatten する（issue #142）。
+`device` はワークスペースの台帳に対して働く（#442。サーバが無ければファイルを直接扱う。
+`invite` だけはエンドポイントが要るのでサーバが必要）。
 
 モバイル（ファサード feature `mobile`、`gui::mobile`）ではサービスマネージャも共有ディレクトリも
 無いので、アプリが **bridge とサーバを自プロセス内でホスト**し、GUI と同居させる。IPC は
@@ -315,18 +319,54 @@ ipc にも framework の他の crate にも依存しない（0.x の framework c
 どのワークスペースを提供するかはサーバが持つ（`<config dir>/workspace.toml` に `root` と
 `sync`）。クライアント（CLI・GUI・MCP/ACP）はワークスペースを指定しない — `workspace.*` /
 `sync.*` は常に現在のワークスペースに対して働く。切り替えは `workspace.select`（`init` と
-`sync.map` も切り替える）で、プロセスは再起動せず、開けなければ元のまま。選択時、sync id を持つ
+`workspace.join` も切り替える）で、プロセスは再起動せず、開けなければ元のまま。選択時、sync id を持つ
 ワークスペースなら同期がオンになる。CLI では `workspace init --sync` / `workspace select --sync` で
 選ぶと同時に、`workspace sync enable | disable | status` で後から切り替える（`sync.enable` /
-`sync.disable` / `sync.status`）。同期するのは現在のワークスペースだけで、bridge にもそれだけを
-登録する。CLI はカレントディレクトリに従わず、別のワークスペースの中で実行されたらエラーにする
+`sync.disable` / `sync.status`）。同期するのは現在のワークスペースだけである。CLI はカレントディレクトリに従わず、別のワークスペースの中で実行されたらエラーにする
 （`IpcBackend::check_cwd`）。`workspace init` / `select` でディレクトリを省略したとき、GUI の
 「ワークスペースを作成」、スマホでは、既定のワークスペース `<data dir>/workspaces/default` を使う
 （`AppContext::default_workspace_dir`。カレントディレクトリを既定にしていたのは、サーバが常駐しない
 ワンショットのコマンドだった頃の名残 — #398）。`serve` は起動時に `workspace.toml` のワークスペースとその同期を
 復元する。詳細はプロセス構成仕様 §2, §4 と[1 サーバ 1 ワークスペース仕様](superpowers/specs/2026-10-11-single-workspace-server-design.md)。
 
+### アプリサーバが同期ノード（#442）
+
+同期はもう bridge を通らない。各アプリサーバが自分の iroh エンドポイントを持ち
+（`AppServer::p2p()`、ファサードの `native` / `mobile` で有効な feature `p2p`）、ALPN は
+アプリの接頭辞（`AppContext::protocol_prefix`、既定は `app_name`）で名前空間を切る:
+`<prefix>/pair/1`・`<prefix>/hello/1`・`<prefix>/ws/2`。どれも接続を共有するストリームで、
+接頭辞の違うアプリ同士はつながらない。エンドポイントは `run` が配信を始めるときに bind し
+（`p2p::LazyIroh`）、ランタイム自体は `p2p()` の時点で出来ているので `run` 前から状態を読める（#250）。
+`[net]` は手順 3 で設定が移るまで既定値。
+
+`sync::Node`（`sapphire-framework-server::sync::node`）が持つもの:
+
+- **台帳** — ワークスペースごとの `{root}/.{app}/devices/`（`sapphire-framework-registry` の
+  `Devices`）。ワークスペースと一緒に同期され、衝突コピーを作らず新しい方が勝つ。ワークスペースの
+  ファイル操作からは書けない（`Error::ProtectedPath`）。台帳の無いワークスペースで同期を有効にすると、
+  このデバイスだけを載せた台帳を作る。**認可**は相手の node id が台帳の非退避レコードかどうか。
+- **招待とペアリング** — `<data dir>/invites.toml`。招待はワークスペースの id を記録し、チケットは
+  1 回限り（既定 TTL 10 分）。`device invite <name>` が出すチケットで、新しいデバイスは
+  `workspace join <ticket> [dir]` する（`workspace.join`: 台帳・マーカー・sync id を書いて切り替え、
+  同期を有効にする）。`--as <name>` は既存のレコードをその id のまま引き継ぐ（入れ替えた機械や
+  bridge からの移行用）。
+- **Hello と可用性** — ワークスペースとピアの組ごとに Hello を交換し（ストリームの先頭で
+  ワークスペースを名乗る）、代表 / 予備を選ぶ。可用性は `<data dir>/availability.toml`。
+  `sync.peers` はこれをサーバ内で答える。
+- **受け入れ** — pair / hello / ws の accept ループ。データストリームは `StreamRequest` ヘッダで
+  ワークスペースを名乗り、`SyncRuntime` に渡る。
+
+`device list | invite | retire | restore | set` がこの台帳を扱う（自分自身は retire できない）。
+テストは複数のサーバを 1 つの `LoopbackNetwork` に載せる（`AppServer::sync_on(node)`）。
+bridge からの移行は `device import-workgroup` を 1 台で一度だけ（台帳の id・名前・priority・退避を
+写し、自分以外の node id を消し、bridge の routes.toml からこのアプリの行を消す）、ほかのデバイスは
+`workspace join <ticket> --as <name>`。設計は `superpowers/specs/2026-11-26-remove-bridge-design.md`。
+
 ### bridge はホスト常駐の交換台（`bridge/headless`、`bridge/desktop`）
+
+> **#442 で縮小中。** アプリの同期（下の 1・2・3・5）はもうアプリサーバ自身が行う（前節）。
+> bridge に残るのは埋め込み（4）と、それを含む中継ページで、手順 3・4 で移ったあと bridge は消える。
+> 以下は bridge 自身（とその workgroup）の記述として残す。
 
 1 ユーザー 1 プロセスの独立バイナリ。`<データルート>/sapphire-bridge/`（`SAPPHIRE_BRIDGE_DIR`）に
 `node.key`、`config.toml`（このデバイスの設定）、`routes.toml`（workspace_id → 所有サーバ）、workgroup 台帳、`status.json`
@@ -451,7 +491,7 @@ MCP はフレームワークの基本機能で、アプリはファサード fea
 フレームワークのツールは CLI の共通語彙から、エージェントに渡してよい読み取り系だけを取る:
 `status` / `workspace_show` / `workspace_search` / `workspace_read_file` / `workspace_list_dir` /
 `workgroup_show` / `device_list`。接続権限やワークスペースの所在を変えるもの（`device invite` /
-`retire`、`api-key`、`workgroup join`、`workspace select` / `move` / `remove`、`service`）は
+`retire`、`api-key`、`workspace join`、`workspace select` / `move` / `remove`、`service`）は
 人間が CLI で行う。ファイルの書き込み（`workspace_write_file` / `append_file` / `delete_file`）は
 `workspace_write_tools()` として別にし、アプリが選んで足す — journal の front matter のように
 アプリがファイルに不変条件を持つ場合、エージェントにはそれを守るアプリのツールを渡すため。
@@ -468,17 +508,17 @@ MCP はフレームワークの基本機能で、アプリはファサード fea
 ### 代表デバイスとスター型同期（#182）
 
 ワークスペースごとに、代表（primary）デバイスと予備（secondary）デバイスが 1 台ずつ選ばれる。
-決め手は 2 つ: デバイス台帳の priority（手動。0 なら選出に参加しない）と、bridge 同士が
-`sapphire/hello/1` で交換する Hello（10 秒間隔、40 秒で到達不能とみなす）。選出は
+決め手は 2 つ: デバイス台帳の priority（手動。0 なら選出に参加しない）と、アプリサーバ同士が
+`<prefix>/hello/1` でワークスペースごとに交換する Hello（10 秒間隔、40 秒で到達不能とみなす）。選出は
 ワークスペースごとに非先取り（non-preemptive）で、すでに役割を持つデバイスは、あとから来た
 上位デバイスに奪われない。役割は合意（consensus）ではない — 分断中は両側がそれぞれ代表を選ぶ
 ので、代表デバイスが行う作業は冪等でなければならない。代表が選ばれた時点で、同期は代表と予備を
 軸にしたスター型になり、それ以外のデバイス同士は直接つながない。候補（priority 1 以上のデバイス）
 が 1 台だけでも代表は選ばれ、priority 0 の他のデバイスはその代表を介してのみ同期する。代表が
-選ばれない場合（候補がいない＝全員 priority 0、旧版の bridge だけ、など）や、起動直後でまだ誰も
+選ばれない場合（候補がいない＝全員 priority 0、など）や、起動直後でまだ誰も
 代表を名乗っていない間は、従来どおりのフルメッシュになる。
-priority が同じ候補の間では、可用性（#190）の高いデバイスが上位になる。bridge は 1 分ごとに
-自分が動いていた時間を `<bridge dir>/availability.toml` に日ごとに記録し（直近 7 日、スリープ中は
+priority が同じ候補の間では、可用性（#190）の高いデバイスが上位になる。アプリサーバは 1 分ごとに
+自分が動いていた時間を `<data dir>/availability.toml` に日ごとに記録し（直近 7 日、スリープ中は
 数えない）、稼働率を段階（99 % 以上 → 3、95 % → 2、80 % → 1、それ未満 → 0。履歴が 7 日未満なら
 1 段階下げる）に丸めて Hello で伝える。段階は台帳には書かない。
 詳細は[設計仕様](superpowers/specs/2026-10-08-primary-device-design.md)。
@@ -486,8 +526,8 @@ priority が同じ候補の間では、可用性（#190）の高いデバイス�
 ### セッションはエンドツーエンド
 
 `sapphire-framework-sync`（転送非依存のレプリケーションコア）と `sapphire-framework-session`
-（セッション交換そのもの）が、bridge が splice したストリームの上で **2 台の app server 間で
-直接** 走る。bridge は経路を作るだけでセッションには関与しない。
+（セッション交換そのもの）が、アプリのエンドポイント同士のストリーム（`<prefix>/ws/2`）の上で
+**2 台の app server 間で直接** 走る。
 
 - `Hello`（形式・ワークスペース・replica id・vv）→ `PathUpdate` のページ → `Done`/`Settled`。
   形式不一致や別ワークスペースは `Refused`。64 KiB 以下の内容はインライン、それ以上は hash で
@@ -504,9 +544,9 @@ priority が同じ候補の間では、可用性（#190）の高いデバイス�
 - アプリ固有の修復（journal の重複 id 等）は content-deterministic・冪等・収束の契約のもとで
   アプリ自身が行う（sync 仕様 §5.1）。
 
-ワークスペースを workgroup に置くのはアプリの CLI（`journal workspace init --sync`、既存の
-ワークスペースを持ってくるなら `journal workspace init --sync --remote-workspace=<name|id> [dir]`）。
-後者は `sync.map` を呼び、マーカーだけを作る: `config.toml` は同期で届くものを使う（#253）。同期の同一性はパス導出の uuid ではなく、マーカー内
+ワークスペースの同期を始めるのはアプリの CLI（`journal workspace init --sync`。別のデバイスの
+ワークスペースに加わるなら `journal workspace join <ticket> [dir]`）。後者はマーカーだけを作る:
+`config.toml` は同期で届くものを使う（#253）。同期の同一性はパス導出の uuid ではなく、マーカー内
 `.<app>/sync-id` の grain-id（同期されるので全デバイスで一致）。
 
 ### 特権分離（撤去済み — issue #145）

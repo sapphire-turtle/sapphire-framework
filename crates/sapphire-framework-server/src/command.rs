@@ -211,6 +211,18 @@ pub enum DeviceCommand {
         #[arg(long)]
         priority: Option<u8>,
     },
+    /// Once, on one device, when moving off sapphire-bridge: copy the bridge workgroup's
+    /// device ledger into this workspace. Every other device then re-pairs with
+    /// `workspace join <ticket> --as <name>`. Run it with the server stopped.
+    #[cfg(feature = "p2p")]
+    ImportWorkgroup {
+        /// The workgroup's id, when the bridge belongs to several.
+        #[arg(long)]
+        workgroup: Option<grain_id::GrainId>,
+        /// The bridge's data directory, when it is not the default one.
+        #[arg(long)]
+        bridge_dir: Option<std::path::PathBuf>,
+    },
 }
 
 impl DeviceCommand {
@@ -218,6 +230,20 @@ impl DeviceCommand {
     pub async fn dispatch(self, ctx: &'static AppContext, version: &'static str) -> Result<i32> {
         let app = ctx.app_name;
         let client = try_connect_app(app, version).await?;
+        #[cfg(feature = "p2p")]
+        if let DeviceCommand::ImportWorkgroup {
+            workgroup,
+            bridge_dir,
+        } = self
+        {
+            if client.is_some() {
+                eprintln!(
+                    "stop the {app} server first: `{app} device import-workgroup` rewrites its ledger"
+                );
+                return Ok(1);
+            }
+            return import_workgroup(ctx, workgroup, bridge_dir);
+        }
         let outcome = match (self, client) {
             (DeviceCommand::Invite { name, ttl }, Some(client)) => {
                 let invited: proto::DeviceInviteResult = client
@@ -266,6 +292,8 @@ impl DeviceCommand {
                     },
                 )
                 .await?),
+            #[cfg(feature = "p2p")]
+            (DeviceCommand::ImportWorkgroup { .. }, Some(_)) => unreachable!("answered above"),
             // No server: the ledger's files, of the workspace the selection file records.
             (command, None) => {
                 let Some(selection) = SelectionFile::for_app(ctx).load(app)? else {
@@ -294,6 +322,8 @@ impl DeviceCommand {
                     )
                     .map(One),
                     DeviceCommand::Invite { .. } => unreachable!("answered above"),
+                    #[cfg(feature = "p2p")]
+                    DeviceCommand::ImportWorkgroup { .. } => unreachable!("answered above"),
                 };
                 match done {
                     Ok(done) => done,
@@ -538,6 +568,73 @@ pub struct LegacyExternalDevice {
     app: Vec<String>,
     #[command(subcommand)]
     command: corundum_framework_keys::KeyCommand,
+}
+
+/// `device import-workgroup`: see [`crate::devices::import_workgroup`].
+#[cfg(feature = "p2p")]
+fn import_workgroup(
+    ctx: &'static AppContext,
+    workgroup: Option<grain_id::GrainId>,
+    bridge_dir: Option<std::path::PathBuf>,
+) -> Result<i32> {
+    use sapphire_framework_net::iroh::load_or_create_node_id;
+
+    let app = ctx.app_name;
+    let Some(selection) = SelectionFile::for_app(ctx).load(app)? else {
+        eprintln!("{app} serves no workspace yet: choose one with `{app} workspace select <dir>`");
+        return Ok(1);
+    };
+    let Some(bridge_dir) = bridge_dir.or_else(crate::devices::default_bridge_dir) else {
+        eprintln!("no data directory to find sapphire-bridge's in; pass --bridge-dir");
+        return Ok(1);
+    };
+    let bridge_key = bridge_dir.join("node.key");
+    if !bridge_key.is_file() {
+        eprintln!(
+            "{}: no bridge key; is --bridge-dir right?",
+            bridge_key.display()
+        );
+        return Ok(1);
+    }
+    let done = load_or_create_node_id(&bridge_key)
+        .and_then(|bridge| {
+            let own =
+                load_or_create_node_id(&ctx.data_dir().join(crate::sync::node::NODE_KEY_FILE))?;
+            Ok((bridge, own))
+        })
+        .map_err(crate::error::Error::Peer)
+        .and_then(|(bridge, own)| {
+            crate::devices::import_workgroup(
+                ctx,
+                &selection.root,
+                &bridge_dir,
+                workgroup,
+                &bridge,
+                &own,
+            )
+        });
+    match done {
+        Ok(done) => {
+            println!(
+                "imported {} devices from workgroup {} into {}; this device is {}",
+                done.imported,
+                done.workgroup,
+                selection.root.display(),
+                done.own.name
+            );
+            if done.unrouted {
+                println!("sapphire-bridge no longer routes {app}");
+            }
+            println!(
+                "on each other device: `{app} workspace join <ticket> --as <its name>`, with a ticket from `{app} device invite <its name>` here"
+            );
+            Ok(0)
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            Ok(1)
+        }
+    }
 }
 
 /// `api-key …`: on the files of the workspace this application serves, as its selection
@@ -1304,6 +1401,30 @@ mod tests {
             vec!["app", "workspace", "move", "../papers"],
             vec!["app", "workspace", "remove"],
             vec!["app", "workspace", "remove", "--delete"],
+        ] {
+            assert!(Probe::try_parse_from(&args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn import_workgroup_parses() {
+        for args in [
+            vec!["app", "device", "import-workgroup"],
+            vec![
+                "app",
+                "device",
+                "import-workgroup",
+                "--workgroup",
+                "bmmqfrm",
+            ],
+            vec![
+                "app",
+                "device",
+                "import-workgroup",
+                "--bridge-dir",
+                "/tmp/b",
+            ],
         ] {
             assert!(Probe::try_parse_from(&args).is_ok(), "{args:?}");
         }

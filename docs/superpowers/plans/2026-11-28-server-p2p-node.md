@@ -54,7 +54,7 @@ integration tests cannot pass until their fixture changes with it.
    - The server's tests, and sapphire-sync's e2e tests, run two or three servers on one
      `LoopbackNetwork`. The bridge dev-dependency stays for the relay and embedding tests
      until steps 3 and 4.
-7. **`device import-workgroup`** (spec §7). Then CHANGELOG and ARCHITECTURE.
+7. **`device import-workgroup`** (spec §7, feature `p2p`: it derives node ids from the keys). Then CHANGELOG and ARCHITECTURE.
 
 ## As built (notes for the steps after this one)
 
@@ -64,3 +64,7 @@ integration tests cannot pass until their fixture changes with it.
 - The test fixtures still give each host a bridge on a network of its own, for embedding and
   the relayed pages only; they go with steps 3 and 4.
 - The GUI's "bring to this host" answers with a pointer to `workspace join`; its page is step 4.
+- `device import-workgroup` runs only with the server stopped, and refuses a workspace whose
+  ledger holds any device other than this one. The routing table's header comment is kept by
+  hand (`toml_edit` hangs it on the first row).
+- The MCP tool `device_list` now answers from `device.list`.

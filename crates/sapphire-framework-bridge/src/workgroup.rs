@@ -234,7 +234,7 @@ impl Workgroup {
     /// Join the workgroup a ticket names, and write it into this bridge directory.
     ///
     /// Dials the ticket's address over the pairing protocol
-    /// ([`PAIR_ALPN`](crate::pairing::PAIR_ALPN)), and on an
+    /// ([`Protocols::pair`](crate::Protocols::pair)), and on an
     /// [`Admitted`](crate::pairing::JoinResponse::Admitted) answer creates the workgroup
     /// directory — the id and the
     /// name come from the answer, so both sides agree on them without a second exchange —
@@ -264,8 +264,8 @@ impl Workgroup {
         let response = pairing::join(stream, request).await?;
         let (workgroup_id, workgroup_name, own, inviter) = match response {
             JoinResponse::Admitted {
-                workgroup_id,
-                workgroup_name,
+                group_id: workgroup_id,
+                group_name: workgroup_name,
                 device,
                 inviter,
             } => (workgroup_id, workgroup_name, device, inviter),
@@ -683,7 +683,7 @@ mod tests {
             .create(device_name, crate::invite::DEFAULT_TTL)
             .unwrap();
         let ticket = crate::invite::Ticket {
-            workgroup_id: wg.id,
+            group_id: wg.id,
             node_addr: NODE_A.as_bytes().to_vec(),
             secret,
             expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),

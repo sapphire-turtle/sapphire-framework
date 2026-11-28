@@ -2,7 +2,7 @@
 //!
 //! Pairing is the one exchange that happens **before** workgroup membership exists, so it
 //! cannot ride the ordinary connection path — that path is authorized with the device
-//! ledger, and the joiner is not in it yet. It has its own ALPN ([`PAIR_ALPN`]) and its own
+//! ledger, and the joiner is not in it yet. It has its own ALPN ([`Protocols::pair`](crate::protocols::Protocols::pair)) and its own
 //! gate: the single-use secret an invite carries, which is handed over out of band.
 //!
 //! The flow is one request, one response:
@@ -24,14 +24,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::error::{Error, Result};
 use crate::invite::Invites;
-
-/// The ALPN the pairing exchange runs on.
-///
-/// Deliberately separate from [`ALPN`](crate::peer::ALPN): the data plane is gated
-/// by workgroup membership, and a joiner has none yet. A listener that saw only the one
-/// ALPN would have to decide from the payload whether to apply the membership check, and
-/// the one connection that must skip it would look exactly like an intruder's.
-pub const PAIR_ALPN: &[u8] = b"sapphire/pair/1";
 
 /// The tag marking a pairing request, on the framing the replication session uses.
 const TAG_REQUEST: u8 = 0;
@@ -60,9 +52,9 @@ pub enum JoinResponse {
     /// fork the device into two conflicting siblings.
     Admitted {
         /// The workgroup that was joined.
-        workgroup_id: GrainId,
+        group_id: GrainId,
         /// Its name, as the founding device chose it.
-        workgroup_name: String,
+        group_name: String,
         /// This device's own record, as the inviter's ledger now holds it.
         device: Device,
         /// The inviting device's record, as the inviter's ledger holds it.
@@ -110,7 +102,7 @@ where
 /// What a joiner is admitted into: its id and name, as the reply reports them, and the
 /// device ledger the joiner's record is written to.
 pub struct Group<'a> {
-    /// The id the reply reports (`JoinResponse::Admitted::workgroup_id`).
+    /// The id the reply reports (`JoinResponse::Admitted::group_id`).
     pub id: GrainId,
     /// The name the reply reports.
     pub name: &'a str,
@@ -195,7 +187,7 @@ where
         return reject(
             &mut stream,
             format!(
-                "a device with node id {} is already in this workgroup",
+                "a device with node id {} is already a member",
                 request.node_id
             ),
         )
@@ -213,8 +205,8 @@ where
     reply(
         &mut stream,
         &JoinResponse::Admitted {
-            workgroup_id: group_id,
-            workgroup_name: group_name.to_owned(),
+            group_id,
+            group_name: group_name.to_owned(),
             device: device.clone(),
             inviter: Box::new(inviter.clone()),
         },
@@ -328,12 +320,12 @@ mod tests {
         let (joined, admitted) = pair(&dir, &wg, secret, "phone", NODE_B).await;
         match joined.unwrap() {
             JoinResponse::Admitted {
-                workgroup_id,
-                workgroup_name,
+                group_id,
+                group_name,
                 ..
             } => {
-                assert_eq!(workgroup_id, wg.id);
-                assert_eq!(workgroup_name, "home");
+                assert_eq!(group_id, wg.id);
+                assert_eq!(group_name, "home");
             }
             other => panic!("got {other:?}"),
         }

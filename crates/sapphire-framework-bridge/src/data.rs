@@ -424,7 +424,9 @@ pub(crate) async fn inbound(bridge: Arc<Bridge>, net: NetConfig) -> Result<()> {
                 continue;
             }
             Inbound::Workspace(from, workspace_id, stream) => (from, workspace_id, stream),
-            Inbound::Hello(from, stream) => {
+            // The bridge greets per workgroup, so the workspace a Hello names is the
+            // workgroup's own id, and nothing to check here.
+            Inbound::Hello(from, _, stream) => {
                 // Authorized exactly like a workspace stream: a stranger learns nothing, and
                 // a retired device is not heard.
                 match bridge.workgroup()?.map(|wg| wg.authorize(&from)) {
@@ -829,7 +831,7 @@ mod tests {
         let joined = crate::workgroup::Workgroup::join(
             &joiner_dir,
             &crate::invite::Ticket {
-                workgroup_id: wg.id,
+                group_id: wg.id,
                 node_addr: NODE_A.as_bytes().to_vec(),
                 secret,
                 expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),

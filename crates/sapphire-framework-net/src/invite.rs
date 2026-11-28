@@ -20,8 +20,8 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);
 /// What a joiner needs to reach the inviter and prove it was invited.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Ticket {
-    /// The workgroup being joined.
-    pub workgroup_id: GrainId,
+    /// The group being joined: a workspace, or the bridge's workgroup.
+    pub group_id: GrainId,
     /// The inviter's address, as iroh encodes a `NodeAddr`.
     pub node_addr: Vec<u8>,
     /// The single-use secret.
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn a_ticket_round_trips_through_its_text_form() {
         let ticket = Ticket {
-            workgroup_id: grain_id::GrainId::random(),
+            group_id: grain_id::GrainId::random(),
             node_addr: vec![1, 2, 3, 4],
             secret: [7u8; 32],
             expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),
@@ -256,14 +256,14 @@ mod tests {
         let text = ticket.encode();
         assert!(text.starts_with(TICKET_PREFIX), "{text}");
         let back = Ticket::decode(&text).unwrap();
-        assert_eq!(back.workgroup_id, ticket.workgroup_id);
+        assert_eq!(back.group_id, ticket.group_id);
         assert_eq!(back.secret, ticket.secret);
     }
 
     #[test]
     fn a_ticket_survives_being_pasted_with_whitespace() {
         let ticket = Ticket {
-            workgroup_id: grain_id::GrainId::random(),
+            group_id: grain_id::GrainId::random(),
             node_addr: vec![],
             secret: [1u8; 32],
             expires_at: jiff::Timestamp::now(),

@@ -85,10 +85,11 @@ pub(crate) async fn run(bridge: Arc<Bridge>) -> crate::Result<()> {
                 continue;
             }
             let link = Arc::clone(&bridge);
+            let workgroup_id = workgroup.id;
             let peer = device.id;
             let neighbours = Arc::clone(&bridge.neighbours);
             let task = bridge.spawn_task(async move {
-                match link.transport().open_hello(&node_id).await {
+                match link.transport().open_hello(&node_id, workgroup_id).await {
                     Ok(stream) => {
                         exchange(
                             stream,

@@ -12,6 +12,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - The bridge's embedded relay is gone (#316): the `embedded-relay` feature of `sapphire-framework-bridge` and `sapphire-bridge-headless`, `EmbeddedRelay`, `EmbeddedRelayConfig`, `TlsConfig` and `NetConfig::embedded_relay`. It was read but never started. A host that wants its own relay runs iroh's `iroh-relay`; a `[net.embedded_relay]` table left in `config.toml` is ignored.
 - `sapphire-framework-bridge`: `NetConfig::load` is `net::load`, and `IrohTransport::new_with_relays` is `iroh::bind_for_workgroup`. The other names the crate re-exports from its peer layer stay where they were.
+- The peer layer's ALPNs hang off a protocol prefix (`Protocols`, #442 step 2): `<prefix>/pair/1`, `<prefix>/hello/1`, `<prefix>/ws/2`, each on one shared connection, with no single-stream fallback. The bridge speaks the prefix `sapphire`, so its Hello moves from `sapphire/hello/2` to `sapphire/hello/1` and its pairing and data ALPNs stay; a bridge of 0.29 and one of this release do not greet each other. `PAIR_ALPN`, `HELLO_ALPN` and `peer::ALPN` are gone, `IrohTransport::new` takes the `Protocols`, `open_hello` and `Inbound::Hello` carry the workspace a Hello is about, and `Ticket::workgroup_id` and `JoinResponse::Admitted { workgroup_id, workgroup_name }` are `group_id` and `group_name`.
 
 ### Added
 

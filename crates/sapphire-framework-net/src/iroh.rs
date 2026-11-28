@@ -29,10 +29,9 @@ use ::iroh::{
 };
 
 use crate::error::{Error, Result};
-use crate::hello::HELLO_ALPN;
 use crate::net::NetConfig;
-use crate::pairing::PAIR_ALPN;
-use crate::peer::{ALPN, BoxedStream, Inbound, PeerTransport, StreamRequest};
+use crate::peer::{BoxedStream, Inbound, PeerTransport, StreamRequest};
+use crate::protocols::Protocols;
 use crate::relay::RelayConfig;
 
 /// How many bytes of the request line to accept before giving up.
@@ -128,19 +127,6 @@ pub struct NodeAddr {
     pub relay_urls: Vec<String>,
 }
 
-/// The data plane's ALPN on a connection that carries many streams.
-///
-/// The protocol on each stream is [`ALPN`]'s, unchanged; what this name adds is the promise
-/// that the acceptor keeps taking streams on the connection, so the dialer may keep it and
-/// open the next stream on it. A peer from before this name accepted one stream per
-/// connection and then let it go: a second stream there would never be read. So a dialer
-/// offers both names, the acceptor lists this one first, and a connection only goes into
-/// [`IrohTransport`]'s cache when this is the name the two agreed on.
-const SHARED_ALPN: &[u8] = b"sapphire/ws/2";
-
-/// [`HELLO_ALPN`] on a connection that carries many streams; see [`SHARED_ALPN`].
-const SHARED_HELLO_ALPN: &[u8] = b"sapphire/hello/2";
-
 /// How long a dial waits for this host to have an address before calling it offline.
 ///
 /// A host with no address and no relay — asleep a moment ago, its interfaces not up yet —
@@ -160,17 +146,15 @@ const INBOUND_QUEUE: usize = 64;
 /// a Hello tick — one connection attempt and one address lookup rather than one each.
 type Attempt = tokio::sync::OnceCell<Dialed>;
 
-/// Which dial an [`Attempt`] is: the peer, and the ALPN offered first.
-type DialKey = (EndpointId, &'static [u8]);
+/// Which dial an [`Attempt`] is: the peer, and the protocol.
+type DialKey = (EndpointId, Protocol);
 
 /// What one [`Attempt`] came to.
 #[derive(Clone)]
 enum Dialed {
-    /// A connection both sides agreed to share, kept for the next open while it lives.
+    /// A connection, kept for the next open while it lives. Every stream protocol shares its
+    /// connection: the acceptor keeps taking streams on it until the peer closes it.
     Shared(::iroh::endpoint::Connection),
-    /// A connection to a peer that only takes one stream per connection. It went to the
-    /// open that dialed it; every other open dials its own, as before.
-    Single,
     /// The dial failed, and every open that waited on it fails the same way.
     Failed(String),
 }
@@ -179,10 +163,12 @@ enum Dialed {
 pub struct IrohTransport {
     endpoint: Endpoint,
     node_id: String,
+    /// The ALPNs this endpoint speaks.
+    protocols: Arc<Protocols>,
     /// Addresses learned out of band, so a peer can be dialed without a discovery service.
     known: MemoryLookup,
-    /// The latest dial to each peer on each ALPN: the shared connection to open the next
-    /// stream on, or the attempt still running. Keyed by the ALPN offered first.
+    /// The latest dial to each peer on each protocol: the shared connection to open the
+    /// next stream on, or the attempt still running.
     attempts: std::sync::Mutex<HashMap<DialKey, Arc<Attempt>>>,
     /// How many connections this transport has dialed. Logged with each new one, so a log
     /// shows whether the bridge is reusing them.
@@ -212,10 +198,11 @@ impl IrohTransport {
     /// host wants.
     pub async fn new(
         key_path: &Path,
+        protocols: &Protocols,
         net: &NetConfig,
         relays: &RelayConfig,
     ) -> Result<IrohTransport> {
-        Self::bind(key_path, net, relays, false).await
+        Self::bind(key_path, protocols, net, relays, false).await
     }
 
     /// Bind an endpoint with no direct paths: every connection goes through a relay.
@@ -229,15 +216,17 @@ impl IrohTransport {
     /// neither a direct path nor a relay can reach nobody.
     pub async fn new_relay_only(
         key_path: &Path,
+        protocols: &Protocols,
         net: &NetConfig,
         relays: &RelayConfig,
     ) -> Result<IrohTransport> {
-        Self::bind(key_path, net, relays, true).await
+        Self::bind(key_path, protocols, net, relays, true).await
     }
 
     /// Bind an endpoint, `relay_only` deciding whether direct paths are offered.
     async fn bind(
         key_path: &Path,
+        protocols: &Protocols,
         net: &NetConfig,
         relays: &RelayConfig,
         relay_only: bool,
@@ -247,17 +236,14 @@ impl IrohTransport {
 
         // `Minimal` rather than `N0`: it picks the crypto provider, and nothing else. Every
         // other thing `N0` turns on is what `net` is here to decide.
-        // Three protocols on one endpoint: the data plane and, each on its own ALPN, pairing and hello.
-        // They are listed together because iroh accepts per endpoint; which one a
-        // connection spoke is reported by `accept`, and the two are gated differently.
-        // The acceptor's order decides which name a connection speaks, so each shared name
-        // comes before the one-stream name it extends (see `SHARED_ALPN`).
+        // Three protocols on one endpoint: the data plane and, each on its own ALPN, pairing
+        // and hello. They are listed together because iroh accepts per endpoint; which one a
+        // connection spoke is reported by `accept`, and they are gated differently.
+        let protocols = Arc::new(protocols.clone());
         let alpns = vec![
-            SHARED_ALPN.to_vec(),
-            ALPN.to_vec(),
-            PAIR_ALPN.to_vec(),
-            SHARED_HELLO_ALPN.to_vec(),
-            HELLO_ALPN.to_vec(),
+            protocols.ws().to_vec(),
+            protocols.pair().to_vec(),
+            protocols.hello().to_vec(),
         ];
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(secret)
@@ -282,12 +268,17 @@ impl IrohTransport {
             .map_err(|e| Error::Peer(format!("could not bind the endpoint: {e}")))?;
         let node_id = endpoint.id().to_string();
         let (inbound_tx, inbound_rx) = tokio::sync::mpsc::channel(INBOUND_QUEUE);
-        let acceptor =
-            tokio::spawn(accept_connections(endpoint.clone(), inbound_tx)).abort_handle();
+        let acceptor = tokio::spawn(accept_connections(
+            endpoint.clone(),
+            Arc::clone(&protocols),
+            inbound_tx,
+        ))
+        .abort_handle();
 
         Ok(IrohTransport {
             endpoint,
             node_id,
+            protocols,
             known,
             attempts: std::sync::Mutex::default(),
             connects: AtomicUsize::new(0),
@@ -345,26 +336,8 @@ impl IrohTransport {
 #[async_trait::async_trait]
 impl PeerTransport for IrohTransport {
     async fn open(&self, node_id: &str, workspace_id: GrainId) -> Result<BoxedStream> {
-        let id = self.endpoint_id(node_id)?;
-        let (mut send, recv) = self.open_bi(id, SHARED_ALPN, ALPN).await?;
-
-        // The request travels ahead of the payload, so the far side knows what was asked for
-        // without looking inside the stream. Same framing as the data plane's header: one
-        // JSON object and a newline.
-        let request = StreamRequest {
-            workspace_id,
-            node_id: self.node_id.clone(),
-        };
-        let mut line = serde_json::to_vec(&request).map_err(|e| Error::Protocol(e.to_string()))?;
-        line.push(b'\n');
-        send.write_all(&line)
+        self.open_requesting(node_id, Protocol::Workspace, workspace_id)
             .await
-            .map_err(|e| Error::Peer(format!("could not send the request to {node_id}: {e}")))?;
-        send.flush().await.map_err(|e| Error::Peer(e.to_string()))?;
-
-        // The two halves keep the connection alive between them, so the caller may keep this
-        // for as long as it likes.
-        Ok(Box::new(tokio::io::join(recv, send)))
     }
 
     async fn open_pairing(&self, node_addr: &[u8]) -> Result<BoxedStream> {
@@ -372,7 +345,7 @@ impl PeerTransport for IrohTransport {
             .map_err(|e| Error::Peer(format!("the ticket's address is unreadable: {e}")))?;
         let conn = self
             .endpoint
-            .connect(addr, PAIR_ALPN)
+            .connect(addr, self.protocols.pair())
             .await
             .map_err(|e| Error::Peer(format!("could not reach the inviter: {e}")))?;
         let (send, recv) = conn
@@ -382,10 +355,9 @@ impl PeerTransport for IrohTransport {
         Ok(Box::new(tokio::io::join(recv, send)))
     }
 
-    async fn open_hello(&self, node_id: &str) -> Result<BoxedStream> {
-        let id = self.endpoint_id(node_id)?;
-        let (send, recv) = self.open_bi(id, SHARED_HELLO_ALPN, HELLO_ALPN).await?;
-        Ok(Box::new(tokio::io::join(recv, send)))
+    async fn open_hello(&self, node_id: &str, workspace_id: GrainId) -> Result<BoxedStream> {
+        self.open_requesting(node_id, Protocol::Hello, workspace_id)
+            .await
     }
 
     async fn accept(&self) -> Result<Inbound> {
@@ -448,8 +420,45 @@ impl PeerTransport for IrohTransport {
 }
 
 impl IrohTransport {
-    /// Open a stream to `id` on `shared_alpn`, or on `single_alpn` with a peer that only
-    /// knows that one.
+    /// Open a `protocol` stream to `node_id` and send the [`StreamRequest`] naming
+    /// `workspace_id` ahead of the payload.
+    async fn open_requesting(
+        &self,
+        node_id: &str,
+        protocol: Protocol,
+        workspace_id: GrainId,
+    ) -> Result<BoxedStream> {
+        let id = self.endpoint_id(node_id)?;
+        let (mut send, recv) = self.open_bi(id, protocol).await?;
+
+        // The request travels ahead of the payload, so the far side knows what was asked for
+        // without looking inside the stream: one JSON object and a newline.
+        let request = StreamRequest {
+            workspace_id,
+            node_id: self.node_id.clone(),
+        };
+        let mut line = serde_json::to_vec(&request).map_err(|e| Error::Protocol(e.to_string()))?;
+        line.push(b'\n');
+        send.write_all(&line)
+            .await
+            .map_err(|e| Error::Peer(format!("could not send the request to {node_id}: {e}")))?;
+        send.flush().await.map_err(|e| Error::Peer(e.to_string()))?;
+
+        // The two halves keep the connection alive between them, so the caller may keep this
+        // for as long as it likes.
+        Ok(Box::new(tokio::io::join(recv, send)))
+    }
+
+    /// The ALPN `protocol` speaks on this endpoint.
+    fn alpn(&self, protocol: Protocol) -> &[u8] {
+        match protocol {
+            Protocol::Workspace => self.protocols.ws(),
+            Protocol::Hello => self.protocols.hello(),
+            Protocol::Pairing => self.protocols.pair(),
+        }
+    }
+
+    /// Open a `protocol` stream to `id`.
     ///
     /// The stream goes on the connection already open to `id` when there is one. A stream
     /// that cannot be opened on it means the connection died without this host hearing yet,
@@ -457,17 +466,16 @@ impl IrohTransport {
     async fn open_bi(
         &self,
         id: EndpointId,
-        shared_alpn: &'static [u8],
-        single_alpn: &'static [u8],
+        protocol: Protocol,
     ) -> Result<(::iroh::endpoint::SendStream, ::iroh::endpoint::RecvStream)> {
         let mut retried = false;
         loop {
-            let (conn, reused) = self.connection(id, shared_alpn, single_alpn).await?;
+            let (conn, reused) = self.connection(id, protocol).await?;
             match conn.open_bi().await {
                 Ok(halves) => return Ok(halves),
                 Err(err) if reused && !retried => {
                     tracing::debug!(peer = %id, "a kept connection could not open a stream: {err}");
-                    self.forget(id, shared_alpn, &conn);
+                    self.forget(id, protocol, &conn);
                     retried = true;
                 }
                 Err(err) => {
@@ -486,10 +494,9 @@ impl IrohTransport {
     async fn connection(
         &self,
         id: EndpointId,
-        shared_alpn: &'static [u8],
-        single_alpn: &'static [u8],
+        protocol: Protocol,
     ) -> Result<(::iroh::endpoint::Connection, bool)> {
-        let key = (id, shared_alpn);
+        let key = (id, protocol);
         let attempt = {
             let mut attempts = self.attempts.lock().expect("dial attempts");
             match attempts.get(&key) {
@@ -498,7 +505,7 @@ impl IrohTransport {
                     if match attempt.get() {
                         None => true,
                         Some(Dialed::Shared(conn)) => conn.close_reason().is_none(),
-                        Some(Dialed::Single | Dialed::Failed(_)) => false,
+                        Some(Dialed::Failed(_)) => false,
                     } =>
                 {
                     Arc::clone(attempt)
@@ -512,18 +519,12 @@ impl IrohTransport {
             }
         };
 
-        // The connection this open dialed itself, when the peer would not share it.
-        let mut mine = None;
         let mut started_here = false;
         let dialed = attempt
             .get_or_init(|| async {
                 started_here = true;
-                match self.dial(id, shared_alpn, single_alpn).await {
-                    Ok(conn) if conn.alpn() == shared_alpn => Dialed::Shared(conn),
-                    Ok(conn) => {
-                        mine = Some(conn);
-                        Dialed::Single
-                    }
+                match self.dial(id, protocol).await {
+                    Ok(conn) => Dialed::Shared(conn),
                     Err(err) => Dialed::Failed(err.to_string()),
                 }
             })
@@ -532,24 +533,13 @@ impl IrohTransport {
         match dialed {
             Dialed::Shared(conn) => Ok((conn, !started_here)),
             Dialed::Failed(message) => Err(Error::Peer(message)),
-            // A peer that takes one stream per connection gets a connection per open, as
-            // it always did.
-            Dialed::Single => match mine {
-                Some(conn) => Ok((conn, false)),
-                None => Ok((self.dial(id, shared_alpn, single_alpn).await?, false)),
-            },
         }
     }
 
     /// Drop `conn` from the cache, if it is still the one kept for `id`.
-    fn forget(
-        &self,
-        id: EndpointId,
-        shared_alpn: &'static [u8],
-        conn: &::iroh::endpoint::Connection,
-    ) {
+    fn forget(&self, id: EndpointId, protocol: Protocol, conn: &::iroh::endpoint::Connection) {
         let mut attempts = self.attempts.lock().expect("dial attempts");
-        let key = (id, shared_alpn);
+        let key = (id, protocol);
         if let Some(attempt) = attempts.get(&key)
             && let Some(Dialed::Shared(kept)) = attempt.get()
             && kept.stable_id() == conn.stable_id()
@@ -558,19 +548,17 @@ impl IrohTransport {
         }
     }
 
-    /// Dial `id`, offering `shared_alpn` and falling back to `single_alpn`.
+    /// Dial `id` for `protocol`.
     async fn dial(
         &self,
         id: EndpointId,
-        shared_alpn: &'static [u8],
-        single_alpn: &'static [u8],
+        protocol: Protocol,
     ) -> Result<::iroh::endpoint::Connection> {
         self.wait_until_reachable().await?;
-        let options = ::iroh::endpoint::ConnectOptions::new()
-            .with_additional_alpns(vec![single_alpn.to_vec()]);
+        let options = ::iroh::endpoint::ConnectOptions::new();
         let conn = async {
             self.endpoint
-                .connect_with_opts(id, shared_alpn, options)
+                .connect_with_opts(id, self.alpn(protocol), options)
                 .await
                 .map_err(|e| e.to_string())?
                 .await
@@ -667,9 +655,14 @@ impl IrohTransport {
 ///
 /// Any host on the network may send a packet here, so a failed handshake must not end the
 /// loop: it is one caller going away, not this bridge stopping.
-async fn accept_connections(endpoint: Endpoint, inbound: tokio::sync::mpsc::Sender<Inbound>) {
+async fn accept_connections(
+    endpoint: Endpoint,
+    protocols: Arc<Protocols>,
+    inbound: tokio::sync::mpsc::Sender<Inbound>,
+) {
     while let Some(incoming) = endpoint.accept().await {
         let inbound = inbound.clone();
+        let protocols = Arc::clone(&protocols);
         tokio::spawn(async move {
             let accepting = match incoming.accept() {
                 Ok(accepting) => accepting,
@@ -678,19 +671,19 @@ async fn accept_connections(endpoint: Endpoint, inbound: tokio::sync::mpsc::Send
                     return;
                 }
             };
-            accept_streams(accepting, inbound).await;
+            accept_streams(accepting, &protocols, inbound).await;
         });
     }
 }
 
 /// Finish one connection's handshake, then take every stream the peer opens on it.
 ///
-/// A peer that dialed one of the shared names keeps its connection and opens the next
-/// stream on it; one that dialed a one-stream name opens a single stream and lets the
-/// connection go, which ends this loop the same way. Each stream is read on its own task,
-/// so a request line that is slow to come does not hold up the streams behind it.
+/// A peer keeps its connection and opens the next stream on it, until it lets the
+/// connection go, which ends this loop. Each stream is read on its own task, so a request
+/// line that is slow to come does not hold up the streams behind it.
 async fn accept_streams(
     mut accepting: ::iroh::endpoint::Accepting,
+    protocols: &Protocols,
     inbound: tokio::sync::mpsc::Sender<Inbound>,
 ) {
     // Which ALPN the caller dialed decides what may arrive on the stream: a workspace
@@ -705,9 +698,9 @@ async fn accept_streams(
         }
     };
     let protocol = match alpn.as_slice() {
-        a if a == SHARED_ALPN || a == ALPN => Protocol::Workspace,
-        a if a == SHARED_HELLO_ALPN || a == HELLO_ALPN => Protocol::Hello,
-        a if a == PAIR_ALPN => Protocol::Pairing,
+        a if a == protocols.ws() => Protocol::Workspace,
+        a if a == protocols.hello() => Protocol::Hello,
+        a if a == protocols.pair() => Protocol::Pairing,
         _ => {
             tracing::debug!("a peer dialed a protocol this host does not speak");
             return;
@@ -743,8 +736,8 @@ async fn accept_streams(
     }
 }
 
-/// The protocol a connection was accepted for, from the ALPN it negotiated.
-#[derive(Clone, Copy)]
+/// The protocol a connection speaks, from the ALPN it negotiated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Protocol {
     Workspace,
     Hello,
@@ -771,13 +764,23 @@ async fn accept_stream(
                 conn,
             }),
         )),
-        Protocol::Hello => Some(Inbound::Hello(
-            from.to_string(),
-            Box::new(AcceptedStream {
-                io: tokio::io::join(recv, send),
-                conn,
-            }),
-        )),
+        Protocol::Hello => {
+            let (request, recv) = match read_request(recv).await {
+                Ok(read) => read,
+                Err(err) => {
+                    tracing::debug!(peer = %from, "a peer sent an unreadable hello request: {err}");
+                    return None;
+                }
+            };
+            Some(Inbound::Hello(
+                from.to_string(),
+                request.workspace_id,
+                Box::new(AcceptedStream {
+                    io: tokio::io::join(recv, send),
+                    conn,
+                }),
+            ))
+        }
         Protocol::Workspace => {
             let (request, recv) = match read_request(recv).await {
                 Ok(read) => read,
@@ -979,6 +982,7 @@ mod tests {
         let net = offline();
         IrohTransport::new(
             &tmp.path().join(name),
+            &Protocols::new("test-app").unwrap(),
             &net,
             &crate::relay::merge_relays(&net, None).unwrap(),
         )
@@ -1110,43 +1114,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_peer_that_takes_one_stream_gets_a_connection_per_open() {
-        // A bridge from before the shared names: one stream per connection, then it lets
-        // the connection go. Reusing a connection with it would send a stream nobody reads.
+    async fn a_peer_of_another_prefix_cannot_be_reached() {
+        // Two apps on one host: a ticket or an address pasted into the wrong one fails at
+        // the handshake, before any request line is read.
         let tmp = tempfile::tempdir().unwrap();
         let a = transport(&tmp, "a.key").await;
-        let old = Endpoint::builder(presets::Minimal)
-            .alpns(vec![ALPN.to_vec()])
-            .relay_mode(RelayMode::Disabled)
-            .bind()
-            .await
+        let net = offline();
+        let other = IrohTransport::new(
+            &tmp.path().join("other.key"),
+            &Protocols::new("another-app").unwrap(),
+            &net,
+            &crate::relay::merge_relays(&net, None).unwrap(),
+        )
+        .await
+        .unwrap();
+        a.add_known_address(&other.node_addr().await.unwrap())
             .unwrap();
-        a.known.add_endpoint_info(old.addr());
-        let serving = tokio::spawn({
-            let old = old.clone();
-            async move {
-                let mut lines = Vec::new();
-                for _ in 0..2 {
-                    let conn = old.accept().await.unwrap().await.unwrap();
-                    assert_eq!(conn.alpn(), ALPN, "the old name is the one agreed on");
-                    let (_send, recv) = conn.accept_bi().await.unwrap();
-                    let (request, _) = read_request(recv).await.unwrap();
-                    lines.push(request.workspace_id);
-                }
-                lines
-            }
-        });
-
-        let (one, two) = (GrainId::random(), GrainId::random());
-        let first = a.open(&old.id().to_string(), one).await.unwrap();
-        let second = a.open(&old.id().to_string(), two).await.unwrap();
-        let served = tokio::time::timeout(Duration::from_secs(10), serving)
-            .await
-            .expect("both requests in time")
-            .unwrap();
-        assert_eq!(served, [one, two]);
-        assert_eq!(a.connects.load(Ordering::Relaxed), 2);
-        drop((first, second));
+        let err = a.open(&other.node_id(), GrainId::random()).await;
+        assert!(err.is_err(), "a stream across prefixes must not open");
+        let pairing = a.open_pairing(&other.ticket_addr().unwrap()).await;
+        assert!(pairing.is_err(), "pairing across prefixes must not open");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1158,9 +1145,14 @@ mod tests {
             urls: vec!["http://127.0.0.1:9/".to_owned()],
             use_default: false,
         };
-        let mut a = IrohTransport::new_relay_only(&tmp.path().join("a.key"), &offline(), &silent)
-            .await
-            .unwrap();
+        let mut a = IrohTransport::new_relay_only(
+            &tmp.path().join("a.key"),
+            &Protocols::new("test-app").unwrap(),
+            &offline(),
+            &silent,
+        )
+        .await
+        .unwrap();
         a.offline_wait = Duration::from_millis(200);
         let b = transport(&tmp, "b.key").await;
 
@@ -1244,6 +1236,7 @@ mod tests {
         };
         let transport = IrohTransport::new(
             &path,
+            &Protocols::new("test-app").unwrap(),
             &net,
             &crate::relay::merge_relays(&net, None).unwrap(),
         )

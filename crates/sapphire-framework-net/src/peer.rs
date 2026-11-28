@@ -1,8 +1,7 @@
-//! How the bridge reaches other devices.
+//! How a device reaches other devices.
 //!
-//! An interface, not an implementation: the switchboard, the routing and the authorization
-//! are all testable against [`LoopbackTransport`], and iroh is one implementation behind the
-//! `node` feature.
+//! An interface, not an implementation: pairing, Hello and sync are all testable against
+//! [`LoopbackTransport`], and iroh is one implementation behind the `iroh` feature.
 
 use grain_id::GrainId;
 use serde::{Deserialize, Serialize};
@@ -27,11 +26,6 @@ use tokio::sync::mpsc;
 #[cfg(any(test, feature = "test-util"))]
 use crate::error::Error;
 use crate::error::Result;
-
-/// The ALPN workspace streams speak: one [`StreamRequest`] line, then the session.
-///
-/// The same value as `sapphire_bridge_api::ALPN`, which this crate does not depend on.
-pub const ALPN: &[u8] = b"sapphire/ws/1";
 
 /// A bidirectional byte stream to another device.
 pub trait PeerStream: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -63,9 +57,10 @@ pub enum Inbound {
     /// connection that arrives **before** membership exists, so it is gated by the invite
     /// secret instead of by the ledger; see [`crate::pairing`].
     Pairing(String, BoxedStream),
-    /// A Hello stream, on its own ALPN: the caller's node id and the stream. Authorized with
-    /// the ledger like a workspace stream; see [`crate::hello`].
-    Hello(String, BoxedStream),
+    /// A Hello stream, on its own ALPN: the caller's node id, the workspace whose members
+    /// it greets, and the stream. Authorized with that workspace's ledger like a workspace
+    /// stream; see [`crate::hello`].
+    Hello(String, GrainId, BoxedStream),
 }
 
 /// Reaching other devices.
@@ -82,7 +77,10 @@ pub trait PeerTransport: Send + Sync + 'static {
     /// there and gets a stream to the transport of that name.
     async fn open_pairing(&self, node_addr: &[u8]) -> Result<BoxedStream>;
 
-    /// Open a Hello stream to `node_id`.
+    /// Open a Hello stream to `node_id`, greeting it as a member of `workspace_id`.
+    ///
+    /// The stream opens with a [`StreamRequest`] line naming the workspace, as a workspace
+    /// stream does: device ids are per workspace, so a Hello means nothing without one.
     ///
     /// The caller must not open one before its Hello watch holds `Some(Hello)` and must
     /// write at once: on iroh a QUIC stream is invisible to the acceptor until the opener
@@ -90,7 +88,8 @@ pub trait PeerTransport: Send + Sync + 'static {
     ///
     /// Defaults to an error, so a transport written before the Hello protocol still
     /// compiles. Its bridge then simply hears nobody, and nobody's election counts it.
-    async fn open_hello(&self, node_id: &str) -> Result<BoxedStream> {
+    async fn open_hello(&self, node_id: &str, workspace_id: GrainId) -> Result<BoxedStream> {
+        let _ = workspace_id;
         Err(crate::error::Error::Peer(format!(
             "this transport cannot open a hello stream to {node_id}"
         )))
@@ -136,7 +135,7 @@ pub trait PeerTransport: Send + Sync + 'static {
                 Inbound::Workspace(from, workspace_id, stream) => {
                     return Ok((from, workspace_id, stream));
                 }
-                Inbound::Pairing(_, stream) | Inbound::Hello(_, stream) => drop(stream),
+                Inbound::Pairing(_, stream) | Inbound::Hello(_, _, stream) => drop(stream),
             }
         }
     }
@@ -183,6 +182,10 @@ pub trait PeerTransport: Send + Sync + 'static {
 #[cfg(any(test, feature = "test-util"))]
 const LOOPBACK_BUFFER: usize = 64 * 1024;
 
+/// The prefix [`LoopbackNetwork::transport`] speaks.
+#[cfg(any(test, feature = "test-util"))]
+pub const LOOPBACK_PREFIX: &str = "loopback";
+
 #[cfg(any(test, feature = "test-util"))]
 type Inbox = mpsc::UnboundedSender<(String, GrainId, tokio::io::DuplexStream)>;
 
@@ -198,7 +201,10 @@ pub struct LoopbackNetwork {
     /// The pairing protocol has its own channel per node, as iroh has its own ALPN.
     pairing: Arc<Mutex<HashMap<String, PairingInbox>>>,
     /// Hello streams likewise.
-    hello: Arc<Mutex<HashMap<String, PairingInbox>>>,
+    hello: Arc<Mutex<HashMap<String, Inbox>>>,
+    /// The protocol prefix each node speaks: a node is reachable only from one that speaks
+    /// the same, as iroh refuses a connection whose ALPNs do not match.
+    prefixes: Arc<Mutex<HashMap<String, String>>>,
     /// Writes charged to each node, so a test can watch who is still talking.
     frames: Arc<Mutex<HashMap<String, Arc<AtomicU64>>>>,
     /// When set, only these pairs of node ids may open each other; `None` is a network
@@ -229,13 +235,25 @@ impl LoopbackNetwork {
             nodes: Arc::default(),
             pairing: Arc::default(),
             hello: Arc::default(),
+            prefixes: Arc::default(),
             frames: Arc::default(),
             edges: Some(Arc::new(edges)),
         }
     }
 
-    /// A transport for `node_id`, registered on this network.
+    /// A transport for `node_id`, registered on this network, speaking the prefix
+    /// [`LOOPBACK_PREFIX`].
     pub fn transport(&self, node_id: &str) -> LoopbackTransport {
+        self.transport_speaking(node_id, LOOPBACK_PREFIX)
+    }
+
+    /// A transport for `node_id` speaking `prefix`'s protocols. Only nodes that speak the
+    /// same prefix reach it.
+    pub fn transport_speaking(&self, node_id: &str, prefix: &str) -> LoopbackTransport {
+        self.prefixes
+            .lock()
+            .expect("loopback network")
+            .insert(node_id.to_owned(), prefix.to_owned());
         let (tx, rx) = mpsc::unbounded_channel();
         let (pairing_tx, pairing_rx) = mpsc::unbounded_channel();
         let (hello_tx, hello_rx) = mpsc::unbounded_channel();
@@ -264,6 +282,8 @@ impl LoopbackNetwork {
             pairing_inbox: tokio::sync::Mutex::new(pairing_rx),
             hello_nodes: Arc::clone(&self.hello),
             hello_inbox: tokio::sync::Mutex::new(hello_rx),
+            prefix: prefix.to_owned(),
+            prefixes: Arc::clone(&self.prefixes),
             frames,
             edges: self.edges.clone(),
         }
@@ -292,8 +312,12 @@ pub struct LoopbackTransport {
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<(String, GrainId, tokio::io::DuplexStream)>>,
     pairing_nodes: Arc<Mutex<HashMap<String, PairingInbox>>>,
     pairing_inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<(String, tokio::io::DuplexStream)>>,
-    hello_nodes: Arc<Mutex<HashMap<String, PairingInbox>>>,
-    hello_inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<(String, tokio::io::DuplexStream)>>,
+    hello_nodes: Arc<Mutex<HashMap<String, Inbox>>>,
+    hello_inbox:
+        tokio::sync::Mutex<mpsc::UnboundedReceiver<(String, GrainId, tokio::io::DuplexStream)>>,
+    /// The protocol prefix this node speaks.
+    prefix: String,
+    prefixes: Arc<Mutex<HashMap<String, String>>>,
     /// This node's own write counter, charged by every stream it hands out.
     frames: Arc<AtomicU64>,
     /// Who this node may open; `None` is everybody.
@@ -302,8 +326,18 @@ pub struct LoopbackTransport {
 
 #[cfg(any(test, feature = "test-util"))]
 impl LoopbackTransport {
-    /// Whether `node_id` may be opened from this node at all.
+    /// Whether `node_id` may be opened from this node at all: an edge between the two, and
+    /// the same protocol prefix on both ends.
     fn reachable(&self, node_id: &str) -> bool {
+        let same_protocols = self
+            .prefixes
+            .lock()
+            .expect("loopback network")
+            .get(node_id)
+            .is_some_and(|theirs| *theirs == self.prefix);
+        if !same_protocols {
+            return false;
+        }
         match &self.edges {
             None => true,
             Some(edges) => edges.contains(&(self.node_id.clone(), node_id.to_owned())),
@@ -377,7 +411,7 @@ impl PeerTransport for LoopbackTransport {
         }))
     }
 
-    async fn open_hello(&self, node_id: &str) -> Result<BoxedStream> {
+    async fn open_hello(&self, node_id: &str, workspace_id: GrainId) -> Result<BoxedStream> {
         if !self.reachable(node_id) {
             return Err(Error::Peer(format!(
                 "no such node on the loopback network: {node_id}"
@@ -397,7 +431,7 @@ impl PeerTransport for LoopbackTransport {
         };
         let (mine, theirs) = tokio::io::duplex(LOOPBACK_BUFFER);
         inbox
-            .send((self.node_id.clone(), theirs))
+            .send((self.node_id.clone(), workspace_id, theirs))
             .map_err(|_| Error::Peer(format!("{node_id} is no longer listening")))?;
         // Not a `CountingStream`: Hellos are a steady background, and the frame counters
         // exist for tests asking whether *sync* has gone quiet.
@@ -456,11 +490,11 @@ async fn next_workspace(
 #[cfg(any(test, feature = "test-util"))]
 /// The next Hello stream, from the Hello inbox. Uncounted, like `open_hello`'s end.
 async fn next_hello(
-    inbox: &tokio::sync::Mutex<mpsc::UnboundedReceiver<(String, tokio::io::DuplexStream)>>,
+    inbox: &tokio::sync::Mutex<mpsc::UnboundedReceiver<(String, GrainId, tokio::io::DuplexStream)>>,
 ) -> Result<Inbound> {
     let mut inbox = inbox.lock().await;
     match inbox.recv().await {
-        Some((from, stream)) => Ok(Inbound::Hello(from, Box::new(stream))),
+        Some((from, ws, stream)) => Ok(Inbound::Hello(from, ws, Box::new(stream))),
         None => Err(Error::Peer("the loopback network is gone".to_owned())),
     }
 }
@@ -746,6 +780,35 @@ mod tests {
         let mut buf = [0u8; 5];
         accepted.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"there");
+    }
+
+    #[tokio::test]
+    async fn a_node_of_another_prefix_is_unreachable() {
+        // As iroh refuses a handshake whose ALPNs do not match: two apps on one network
+        // never reach each other, whatever they open.
+        let net = LoopbackNetwork::new();
+        let a = net.transport_speaking("node-a", "app-one");
+        let _b = net.transport_speaking("node-b", "app-two");
+        assert!(a.open("node-b", GrainId::random()).await.is_err());
+        assert!(a.open_hello("node-b", GrainId::random()).await.is_err());
+        assert!(a.open_pairing(b"node-b").await.is_err());
+        assert!(!a.is_connected("node-b"));
+    }
+
+    #[tokio::test]
+    async fn a_hello_stream_names_its_workspace() {
+        let net = LoopbackNetwork::new();
+        let a = net.transport("node-a");
+        let b = net.transport("node-b");
+        let ws = GrainId::random();
+        let _out = a.open_hello("node-b", ws).await.unwrap();
+        match b.accept().await.unwrap() {
+            Inbound::Hello(from, named, _) => {
+                assert_eq!(from, "node-a");
+                assert_eq!(named, ws);
+            }
+            _ => panic!("a hello open arrived as something else"),
+        }
     }
 
     #[tokio::test]

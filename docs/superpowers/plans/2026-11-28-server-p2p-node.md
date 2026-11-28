@@ -3,7 +3,9 @@
 Spec: `docs/superpowers/specs/2026-11-26-remove-bridge-design.md` (§1–§5, §8, §11 step 2).
 Tracking: #442. Branch: `refactor/server-p2p`, on top of step 1 (`refactor/framework-net`).
 
-Each sub-step is one commit with the whole workspace building and its tests passing.
+Each sub-step is one commit with the whole workspace building and its tests passing. Sub-steps
+3–6 went in as one commit: once sync stops going through the bridge, the server's
+integration tests cannot pass until their fixture changes with it.
 
 ## Decisions taken here (within the spec's latitude)
 
@@ -48,7 +50,17 @@ Each sub-step is one commit with the whole workspace building and its tests pass
    commands work on the files directly.
 6. **Builders and tests.**
    - `AppServer::p2p()` (feature `p2p` → `sapphire-framework-net/iroh`) and
-     `AppServer::sync_over(transport)` for loopback fixtures. `sync_via_bridge` is removed.
+     `AppServer::sync_on(node)` for loopback fixtures. `sync_via_bridge` is removed.
    - The server's tests, and sapphire-sync's e2e tests, run two or three servers on one
-     `LoopbackNetwork`. The bridge dev-dependency is dropped.
+     `LoopbackNetwork`. The bridge dev-dependency stays for the relay and embedding tests
+     until steps 3 and 4.
 7. **`device import-workgroup`** (spec §7). Then CHANGELOG and ARCHITECTURE.
+
+## As built (notes for the steps after this one)
+
+- `AppServer::p2p()` is infallible and builds the runtime at once, over a transport that binds
+  when `run` starts serving (`p2p::LazyIroh`), so `sync_runtime()` answers before `run` (#250).
+- The node's `[net]` is `NetConfig::default()` until the settings move (§8, step 3).
+- The test fixtures still give each host a bridge on a network of its own, for embedding and
+  the relayed pages only; they go with steps 3 and 4.
+- The GUI's "bring to this host" answers with a pointer to `workspace join`; its page is step 4.

@@ -5,14 +5,12 @@
 //! binary points that variable — and the context's directories — at one scratch tree, and
 //! has a single test: the environment is the process's.
 
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_backend::protocol as proto;
-use sapphire_framework_server::sync::testing::StubBridge;
-use sapphire_framework_server::{AppServer, SyncRuntime, WorkspaceCommand, WorkspaceSyncCommand};
-use sapphire_ipc::{Client, ClientInfo, Endpoint, ManagedBy, connect_or_absent};
+use sapphire_framework_server::sync::testing::lone_runtime;
+use sapphire_framework_server::{AppServer, WorkspaceCommand, WorkspaceSyncCommand};
+use sapphire_ipc::{Client, ClientInfo, Endpoint, connect_or_absent};
 use sapphire_workspace::{AppContext, AppKind};
 
 static CTX: AppContext = AppContext::new("sapphire-wssynccli");
@@ -62,13 +60,7 @@ async fn sync_is_switched_by_select_and_by_workspace_sync() {
     CTX.init(AppKind::Server);
 
     let endpoint = Endpoint::for_app(CTX.app_name).unwrap();
-    let (stub, bridge) = StubBridge::start().await;
-    let runtime = Arc::new(SyncRuntime::new(
-        &CTX,
-        bridge,
-        PathBuf::from("/bin/true"),
-        ManagedBy::Service,
-    ));
+    let runtime = lone_runtime(&CTX, &tmp.path().join("node"));
     let server = AppServer::new(&CTX, "0.0.0").sync(runtime);
     let task = tokio::spawn(async move { server.run().await.unwrap() });
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -87,7 +79,6 @@ async fn sync_is_switched_by_select_and_by_workspace_sync() {
     let init = WorkspaceCommand::Init {
         dir: Some(first.clone()),
         sync: false,
-        remote_workspace: None,
     };
     assert_eq!(run(init).await, 0);
     let ws = current(&c).await;
@@ -128,7 +119,6 @@ async fn sync_is_switched_by_select_and_by_workspace_sync() {
     let init = WorkspaceCommand::Init {
         dir: Some(second.clone()),
         sync: false,
-        remote_workspace: None,
     };
     assert_eq!(run(init).await, 0);
     let select_first = WorkspaceCommand::Select {
@@ -147,7 +137,6 @@ async fn sync_is_switched_by_select_and_by_workspace_sync() {
     assert!(ws.sync.enabled, "select --sync turned sync on");
     assert!(ws.workspace_id.is_some());
 
-    drop(stub);
     let _: serde_json::Value = c
         .call(sapphire_ipc::SHUTDOWN_METHOD, serde_json::json!({}))
         .await

@@ -32,7 +32,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use sapphire_sync_core::framework::bridge::LoopbackNetwork;
+use sapphire_framework_net::peer::LoopbackNetwork;
 
 /// The one scenario of this binary: concurrent edits keep both versions on both hosts.
 #[tokio::test(flavor = "multi_thread")]

@@ -75,6 +75,22 @@ pub enum Error {
     )]
     BridgeDisconnected,
 
+    /// The peer layer failed: the endpoint, a pairing, a ledger, or a peer stream.
+    #[error(transparent)]
+    Peer(#[from] sapphire_framework_net::Error),
+
+    /// The workspace has a device ledger, and this device is not in it: join it with a
+    /// ticket from one of its devices instead.
+    #[error(
+        "this device is not a member of the workspace at {}; join it with `workspace join <ticket>` from one of its devices",
+        .0.display()
+    )]
+    NotAMember(std::path::PathBuf),
+
+    /// The workspace is not synced here, so it has no devices or peers to speak of.
+    #[error("the current workspace is not synced; run `sync enable` first")]
+    NotSynced,
+
     /// A replication session failed.
     #[error(transparent)]
     Session(#[from] sapphire_framework_session::Error),

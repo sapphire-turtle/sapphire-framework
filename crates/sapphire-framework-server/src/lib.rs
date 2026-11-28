@@ -46,6 +46,7 @@ mod command;
 mod config;
 mod config_methods;
 mod current;
+pub mod devices;
 mod error;
 mod events;
 #[cfg(feature = "metrics")]
@@ -56,6 +57,8 @@ mod host;
 #[cfg(feature = "http")]
 mod http;
 mod instrument;
+#[cfg(feature = "p2p")]
+mod p2p;
 mod relay;
 mod restart;
 mod selection;
@@ -66,9 +69,9 @@ mod test_support;
 mod update;
 
 pub use command::{
-    AppConfigCommand, AppScopeFlags, AppUpdateArgs, FrameworkCommand, LegacyExternalDevice,
-    StatusReport, StatusRow, WorkspaceCommand, WorkspaceSyncCommand, render_workspace,
-    render_workspace_show, update_bridge,
+    AppConfigCommand, AppScopeFlags, AppUpdateArgs, DeviceCommand, FrameworkCommand,
+    LegacyExternalDevice, StatusReport, StatusRow, WorkspaceCommand, WorkspaceSyncCommand,
+    render_workspace, render_workspace_show, update_bridge,
 };
 pub use config::{
     HttpConfig, HttpMcpConfig, HttpMetricsConfig, SERVER_CONFIG_FILE, ServerConfig, UpdateConfig,
@@ -79,6 +82,7 @@ pub use events::subscribe_method;
 pub use fs_methods::{LOCAL_PRINCIPAL, OWN_FOLDER, SapphireApp, actor_for};
 pub use handlers::workspace_router;
 pub use host::WorkspaceHost;
+pub use relay::BridgeConnector;
 pub use restart::serve_restarting;
 pub use sapphire_framework_settings::{
     Apply, FieldError, Kind, Process, Scope, SettingDef, Staged, Value,
@@ -86,7 +90,7 @@ pub use sapphire_framework_settings::{
 pub use sapphire_framework_update::{ReleaseSource, UpdateArgs};
 pub use selection::{SELECTION_FILE, Selection, SelectionFile};
 pub use settings::{AppFiles, AppSettings, FromValue, HttpEndpoint, Settings};
-pub use sync::{BackfillTiming, BridgeConnector, SyncRuntime, SyncStatus, sync_router};
+pub use sync::{BackfillTiming, Node, SyncRuntime, SyncStatus, sync_router};
 
 /// The MCP tools an application serves, and how (feature `mcp`).
 #[cfg(feature = "mcp")]
@@ -125,6 +129,9 @@ pub struct AppServer {
     /// Whether `run` stops on SIGTERM and ctrl-c. Off where the server is not the process's
     /// own (a phone app hosting it in-process).
     signals: bool,
+    /// This app's own iroh endpoint, bound when `run` starts serving (#442).
+    #[cfg(feature = "p2p")]
+    p2p: Option<Arc<p2p::LazyIroh>>,
     /// What the application sets on every scrape of `/metrics`. Kept in a build without
     /// feature `metrics` too, so the builder method needs no gate; `run` never calls them there.
     metrics_collectors: Vec<Arc<dyn Fn() + Send + Sync>>,
@@ -251,6 +258,8 @@ impl AppServer {
             settings: None,
             releases: None,
             signals: true,
+            #[cfg(feature = "p2p")]
+            p2p: None,
             metrics_collectors: Vec::new(),
             #[cfg(feature = "http")]
             http_listen: None,
@@ -448,30 +457,33 @@ impl AppServer {
         self
     }
 
-    /// Sync through the host's `sapphire-bridge`: [`sync`](Self::sync) with a runtime that
-    /// reaches the bridge itself, and reaches it again whenever it is lost (#244).
+    /// Sync on `node`: [`sync`](Self::sync) with a runtime over it. A fixture hands it a
+    /// node on a loopback transport; [`p2p`](Self::p2p) binds a real endpoint.
+    pub fn sync_on(self, node: Arc<sync::Node>) -> AppServer {
+        let runtime = SyncRuntime::new(self.ctx, node);
+        self.sync(Arc::new(runtime))
+    }
+
+    /// Sync over this app's own iroh endpoint (#442): its identity is `<data dir>/node.key`,
+    /// its ALPNs are under [`AppContext::protocol_prefix`], and its invites and uptime record
+    /// sit beside the key. The endpoint is bound when the server starts serving.
     ///
-    /// [`run`](Self::run) makes the first attempt. No bridge running is not fatal — the
-    /// server serves without sync and picks the bridge up once it starts, and `sync.*`
-    /// answers that it is not connected meanwhile — but any other failure, such as a bridge
-    /// of another API version, stops the start.
-    pub fn sync_via_bridge(self) -> Result<AppServer> {
-        let runtime = SyncRuntime::connecting(
-            self.ctx,
-            BridgeConnector::standard(self.ctx.app_name, self.version),
-            std::env::current_exe()?,
-            ManagedBy::Service,
-        );
-        Ok(self.sync(Arc::new(runtime)))
+    /// [`AppContext::protocol_prefix`]: sapphire_workspace::AppContext::protocol_prefix
+    #[cfg(feature = "p2p")]
+    pub fn p2p(mut self) -> AppServer {
+        let data_dir = self.ctx.data_dir().to_owned();
+        let transport = Arc::new(p2p::LazyIroh::new(self.ctx, &data_dir));
+        self.p2p = Some(Arc::clone(&transport));
+        let node = sync::Node::new(self.ctx, transport, &data_dir);
+        self.sync_on(Arc::new(node))
     }
 
     /// Reach the bridge with `connector` for the relayed `bridge.*`, `embed.*` and
     /// `config.*` methods, rather than at the host's standard
     /// endpoint.
     ///
-    /// Used only without [`sync`](Self::sync): a server with a sync runtime relays over the
-    /// runtime's connection. The connection is made on the first relayed call, and made
-    /// again on the next call after it drops.
+    /// The connection is made on the first relayed call, and made again on the next call
+    /// after it drops.
     pub fn bridge_connector(mut self, connector: BridgeConnector) -> AppServer {
         self.bridge_connector = Some(connector);
         self
@@ -621,6 +633,8 @@ impl AppServer {
             settings,
             releases,
             signals,
+            #[cfg(feature = "p2p")]
+            p2p,
             metrics_collectors,
             #[cfg(feature = "http")]
             http_listen,
@@ -637,6 +651,12 @@ impl AppServer {
         // Only the HTTP routes check a key.
         #[cfg(not(feature = "http"))]
         let _ = key_profiles;
+        // Bound here rather than by the builder, which is not async: a server of a restart
+        // binds its own, the last one's having closed with it.
+        #[cfg(feature = "p2p")]
+        if let Some(transport) = &p2p {
+            transport.bind().await?;
+        }
         // Without the exporter nothing scrapes, so there is nothing to call them from.
         #[cfg(not(feature = "metrics"))]
         let _ = metrics_collectors;
@@ -705,12 +725,6 @@ impl AppServer {
         let update_status = update::SharedStatus::default();
         let update_check = releases.filter(|_| config.update.check);
 
-        // The first attempt to reach the bridge, before the selected workspace comes back
-        // and asks it for sync.
-        if let Some(runtime) = &sync {
-            runtime.connect().await?;
-        }
-
         // Workspace keys follow the selection and the marker's `config.toml` as sync or an
         // edit changes it.
         let mut current = Current::new(ctx, Arc::clone(&host), sync.clone(), file);
@@ -740,16 +754,13 @@ impl AppServer {
             // `extend` can still replace one, and after `subscribe_method` so the
             // `workspace.*` namespace is complete.
             router = sync_router(Arc::clone(&current), router);
+            router = devices::device_router(Arc::clone(&current), router);
         }
-        // The bridge's client-facing methods, over the sync runtime's connection when there
-        // is one. Like `sync_router`, under the application's own methods.
-        let link = match &sync {
-            Some(runtime) => relay::BridgeLink::Sync(Arc::clone(runtime)),
-            None => relay::BridgeLink::own(
-                bridge_connector
-                    .unwrap_or_else(|| BridgeConnector::standard(ctx.app_name, version)),
-            ),
-        };
+        // The bridge's client-facing methods, until the embedder and its pages move into
+        // the app server (#442). Like `sync_router`, under the application's own methods.
+        let link = relay::BridgeLink::own(
+            bridge_connector.unwrap_or_else(|| BridgeConnector::standard(ctx.app_name, version)),
+        );
         let relay = Arc::new(relay::Relay::new(link));
         router = Arc::clone(&relay).routes(router);
         // `config.*`: this server's settings merged with the bridge's. Without settings of
@@ -926,8 +937,8 @@ impl AppServer {
             }
         };
 
-        // The watcher, the bridge announcement loop, the dialer and the bridge connection, if
-        // sync is on. Started only once the socket is bound, so an early `?` above cannot
+        // The watcher, the inbound session loop, the dialer and the node's endpoint, if sync
+        // is on. Started only once the socket is bound, so an early `?` above cannot
         // leave tasks running for a server that never served. All of them are allowed to
         // fail: only sync stops when they do, and the app server keeps serving files
         // (spec §10). They are aborted with the server.
@@ -936,7 +947,7 @@ impl AppServer {
                 let driver = Arc::clone(runtime);
                 let announcements = tokio::spawn(async move {
                     if let Err(err) = driver.run().await {
-                        tracing::warn!("the bridge announcement loop ended: {err}");
+                        tracing::warn!("the inbound session loop ended: {err}");
                     }
                 });
                 let changing = Arc::clone(runtime);
@@ -953,9 +964,14 @@ impl AppServer {
                         tracing::warn!("the live dial loop ended: {err}");
                     }
                 });
-                // Reaching the bridge again whenever it is lost (#244).
-                let connected = tokio::spawn(Arc::clone(runtime).keep_connected());
-                Some([announcements, watching, dialling, connected])
+                // Pairing, Hello and the endpoint's accept loop (#442).
+                let node = Arc::clone(runtime.node());
+                let serving = tokio::spawn(async move {
+                    if let Err(err) = node.run().await {
+                        tracing::warn!("the endpoint stopped serving: {err}");
+                    }
+                });
+                Some([announcements, watching, dialling, serving])
             }
             None => None,
         };
@@ -1042,6 +1058,9 @@ impl AppServer {
             // one open pins the runtime — and the redb replica stores in it — after the
             // server is gone (spec §2.2: cancellation is disconnection).
             runtime.drop_connections().await;
+            // The endpoint goes with the server that bound it: the next server of a restart
+            // binds its own over the same key.
+            runtime.node().stop().await;
         }
         host.close();
         // The listener is the caller's: it stays bound, and a client that connects now waits
@@ -1227,13 +1246,18 @@ mod tests {
     /// and `run` — so what lands in the file is exactly what a journald-less
     /// host would otherwise never see.
     #[test]
-    fn the_runtime_sync_via_bridge_mounts_is_the_applications_to_read() {
+    fn the_runtime_sync_on_mounts_is_the_applications_to_read() {
         // #250: an application reads sync state (status rows, placement) from the
-        // runtime `sync_via_bridge` built, rather than building its own to keep one.
+        // runtime the server built, rather than building its own to keep one.
         assert!(AppServer::new(&CTX, "0.0.0").sync_runtime().is_none());
-        let server = AppServer::new(&CTX, "0.0.0").sync_via_bridge().unwrap();
+        let net = sapphire_framework_net::peer::LoopbackNetwork::new();
+        let node = sync::Node::new(&CTX, Arc::new(net.transport("me")), &std::env::temp_dir());
+        let server = AppServer::new(&CTX, "0.0.0").sync_on(Arc::new(node));
         let runtime = server.sync_runtime().expect("a runtime");
-        assert!(!runtime.is_connected(), "nothing connects before `run`");
+        assert!(
+            runtime.node().workspaces().is_empty(),
+            "nothing is synced before `run`"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

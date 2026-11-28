@@ -6,11 +6,9 @@
 //! binary* — `env!("CARGO_BIN_EXE_sapphire-sync")` — so the subprocess's
 //! stdout and stderr are captured exactly as a user sees them, error format
 //! included. The server itself is the in-process `AppServer::run()` of the
-//! same pieces `sapphire_sync_server::build_serve()` wires — `SyncRuntime::new(&CTX,
-//! bridge, exe, ManagedBy::Service)` into `AppServer::new(&CTX,
-//! VERSION).sync(..)` — except the bridge, which is the `test-util`
-//! `StubBridge` (an in-process stand-in: `BridgeClient::connect` needs a
-//! running daemon, and starting one is Task 4's e2e harness).
+//! same pieces `sapphire_sync_server::build_serve()` wires — a `SyncRuntime` into
+//! `AppServer::new(&CTX, VERSION).sync(..)` — except the endpoint, which is a lone
+//! loopback node (`test-util`'s `lone_runtime`) rather than iroh.
 //!
 //! The parse side lives in `cli_parse.rs`; the app's own `sync` verb against
 //! a live in-process server lives in `cli_sync.rs`. The one binary-vs-crate
@@ -18,9 +16,9 @@
 //! binary does.
 
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
-use sapphire_framework_server::sync::testing::StubBridge;
+use sapphire_framework_server::sync::testing::lone_runtime;
 use sapphire_ipc::probe;
 use sapphire_sync_core::CTX;
 use sapphire_sync_core::framework::ipc::Endpoint;
@@ -190,13 +188,7 @@ async fn status_against_a_running_server_prints_running_true() {
 
     // The app's real startup, in-process: init, bridge, build, run.
     CTX.init(AppKind::Server);
-    let (stub, bridge_client) = StubBridge::start().await;
-    let runtime = Arc::new(sapphire_framework_server::SyncRuntime::new(
-        &CTX,
-        bridge_client,
-        std::env::current_exe().unwrap(),
-        sapphire_ipc::ManagedBy::Service,
-    ));
+    let runtime = lone_runtime(&CTX, &tmp.path().join("node"));
     let server = AppServer::new(&CTX, env!("CARGO_PKG_VERSION"))
         .app_api(sapphire_sync_api::API_VERSION)
         .sync(runtime);
@@ -225,6 +217,5 @@ async fn status_against_a_running_server_prints_running_true() {
     // sibling test of this binary.
     handle.abort();
     drop(env);
-    drop(stub);
     drop(_lock);
 }

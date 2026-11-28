@@ -1,14 +1,16 @@
-//! Two complete hosts, built from the real pieces.
+//! Complete hosts, built from the real pieces.
 //!
-//! A *host* is a bridge, an app server and a workspace: everything a machine runs, and
-//! nothing a machine does not. Two of them on one [`LoopbackNetwork`] are the whole
-//! architecture in miniature — client → app server → bridge → peer bridge → peer app
-//! server → files — which is what `converge.rs` exercises.
+//! A *host* is an app server, its sync node and a workspace: everything a machine runs.
+//! Two of them on one [`LoopbackNetwork`] are the whole architecture in miniature — client →
+//! app server → its node → peer node → peer app server → files — which is what
+//! `converge.rs` exercises (#442).
 //!
-//! Every piece is in this process rather than spawned. A spawned app server finds its bridge
-//! through `SAPPHIRE_RUNTIME_DIR`, and that is one variable in one environment: two hosts
-//! cannot hold two values of it, so two hosts cannot be two spawned processes. The bridge's
-//! own `switchboard.rs` and `wake.rs` solve it the same way.
+//! Each host also runs a bridge of its own, on a network of its own, for what still goes
+//! through one until the embedder and its pages move into the app server: embedding, and the
+//! relayed `bridge.*` and `embed.*` methods. Sync never touches it.
+//!
+//! Every piece is in this process rather than spawned: two hosts cannot hold two values of
+//! one process environment.
 //!
 //! Each test file is its own crate, so a fixture one of them does not use is reported as
 //! dead code.
@@ -21,13 +23,15 @@ use std::time::{Duration, Instant};
 
 use grain_id::GrainId;
 use sapphire_backend::protocol as proto;
+use sapphire_backend::protocol::PeersResult;
 use sapphire_bridge_client::BridgeClient;
-use sapphire_framework_bridge::{
-    Bridge, BridgeDir, HelloTiming, LoopbackNetwork, NetConfig, Workgroup, serve_restarting,
-};
-use sapphire_framework_server::{AppServer, BridgeConnector, Settings, SyncRuntime};
-use sapphire_ipc::ManagedBy;
+use sapphire_framework_bridge::{Bridge, BridgeDir, NetConfig, serve_restarting};
+use sapphire_framework_net::hello::HelloTiming;
+pub use sapphire_framework_net::peer::LoopbackNetwork;
+use sapphire_framework_server::sync::node::devices_dir;
+use sapphire_framework_server::{AppServer, BridgeConnector, Node, Settings, SyncRuntime};
 use sapphire_ipc::{Client, ClientInfo, Endpoint, connect_or_absent};
+use sapphire_registry::Devices;
 use sapphire_workspace::AppContext;
 
 /// The node id of the first host: 64 lowercase hex digits, as the ledger wants them.
@@ -64,12 +68,12 @@ pub fn ctx() -> &'static AppContext {
     &CTX
 }
 
-/// One machine: its bridge, its app server and its workspace.
+/// One machine: its app server, its sync node, its workspace — and its bridge, for
+/// embedding and the relayed pages.
 pub struct Host {
     /// Kept for the host's whole life: [`Host::restart`] brings the processes back against
-    /// these same directories, which is what "comes back with the same directories" means.
-    /// An `Option` because `restart` moves it into the rebuilt host, and [`Drop`] forbids
-    /// moving a field out directly.
+    /// these same directories. An `Option` because `restart` moves it into the rebuilt host,
+    /// and [`Drop`] forbids moving a field out directly.
     tmp: Option<tempfile::TempDir>,
     /// This host's node id, so a restart rejoins the loopback network under the same name.
     node_id: String,
@@ -77,29 +81,19 @@ pub struct Host {
     device_name: String,
     /// The workspace root. Named `ws` because every RPC that names a workspace names it.
     pub ws: PathBuf,
-    /// The bridge directory and the workgroup this host founded.
-    pub bridge_dir: BridgeDir,
-    pub workgroup_id: GrainId,
-    /// Where this host's sockets live. Reclaimed on restart, so `stop_bridge` can wait for
-    /// the old one to let go of them.
+    /// Where this host's sockets live.
     runtime_dir: PathBuf,
     /// This host's connection to its own app server: the "client" end of the picture.
     pub client: Client,
     /// The network this host was built on, so a test can read its frame counters.
     net: LoopbackNetwork,
-    /// This host's connection to its own bridge, for fixtures that ask the bridge directly.
+    /// This host's connection to its own bridge, for the relay tests.
     bridge_client: Arc<BridgeClient>,
     /// The sync runtime, held so a stopped host can drop it and release the replica store.
     runtime: Option<Arc<SyncRuntime>>,
     server: Option<tokio::task::JoinHandle<sapphire_framework_server::Result<()>>>,
-    /// The bridge runs on its own runtime, because a bridge is its own process.
-    ///
-    /// Both halves of that matter. A bridge is its own *process*: killing it must close the
-    /// control connections it already accepted, or an app server would keep talking to a
-    /// corpse and [`Host::stop_bridge`] would test nothing. And a runtime is the only thing
-    /// that owns those connections — aborting `run` never touches the `serve_connection`
-    /// tasks it spawned. So the bridge gets a runtime of its own, and stopping it means
-    /// dropping that runtime (see [`tear_down`]).
+    /// The bridge runs on its own runtime, because a bridge is its own process: dropping
+    /// the runtime is the only thing that closes the connections it accepted.
     bridge: Option<tokio::runtime::Runtime>,
     /// The embedding provider its bridge serves, kept so a restart serves it again.
     embed: Option<Arc<dyn sapphire_framework_bridge::EmbedProvider>>,
@@ -108,7 +102,14 @@ pub struct Host {
     restarting: bool,
 }
 
-/// A fresh host, with a bridge and an app server of its own and sync wired but not enabled.
+/// How often the hosts say Hello, and how long silence means gone: short, so an election
+/// settles in well under a second instead of the field's default.
+pub const HELLO_TIMING: HelloTiming = HelloTiming {
+    interval: Duration::from_millis(100),
+    dead: Duration::from_millis(600),
+};
+
+/// A fresh host, with an app server of its own and sync wired but not enabled.
 ///
 /// Its device has priority 0, so it never stands for election: hosts built this way sync as
 /// a full mesh, which is what every test written before the star topology expects.
@@ -119,7 +120,7 @@ pub async fn start_host(net: &LoopbackNetwork, node_id: &str, device_name: &str)
 /// A fresh host whose own device record carries `priority`.
 ///
 /// The priority is written before anything copies the record, so a later [`introduce_all`]
-/// carries it into the other hosts' ledgers, and before the bridge starts, so its Hellos
+/// carries it into the other hosts' ledgers, and before the server starts, so its Hellos
 /// carry it from the first one.
 pub async fn start_host_with_priority(
     net: &LoopbackNetwork,
@@ -134,7 +135,6 @@ pub async fn start_host_with_priority(
         priority,
         None,
         tempfile::tempdir().expect("a host tree"),
-        false,
         false,
     )
     .await
@@ -156,7 +156,6 @@ pub async fn start_host_embedding(
         Some(provider),
         tempfile::tempdir().expect("a host tree"),
         false,
-        false,
     )
     .await
 }
@@ -177,7 +176,6 @@ pub async fn start_host_restarting(
         0,
         None,
         tempfile::tempdir().expect("a host tree"),
-        false,
         true,
     )
     .await
@@ -198,10 +196,26 @@ pub async fn star_hosts(net: &LoopbackNetwork, spec: &[(&str, &str, u8)]) -> Vec
     hosts
 }
 
+/// The workspace root under `tmp`, with its marker.
+fn workspace_root(tmp: &tempfile::TempDir) -> PathBuf {
+    let root = tmp.path().join("ws");
+    std::fs::create_dir_all(root.join(format!(".{}", ctx().app_name))).unwrap();
+    root.canonicalize().unwrap()
+}
+
+/// The sync node of `node_id`, on `net`, keeping its files under `tmp`.
+fn node(net: &LoopbackNetwork, node_id: &str, tmp: &std::path::Path) -> Arc<Node> {
+    let data = tmp.join("node");
+    std::fs::create_dir_all(&data).unwrap();
+    Arc::new(
+        Node::new(ctx(), Arc::new(net.transport(node_id)), &data).with_hello_timing(HELLO_TIMING),
+    )
+}
+
 /// Build (or rebuild) the processes of one host against `tmp`.
 ///
-/// Everything on disk is left as it is: an existing workgroup is reopened rather than
-/// founded, so a host that restarts keeps its device record, its ledger and its replica.
+/// Everything on disk is left as it is: a host that restarts keeps its device record, its
+/// ledger and its replica.
 #[allow(clippy::too_many_arguments)] // One fixture, every knob a test turns.
 async fn build(
     net: &LoopbackNetwork,
@@ -210,60 +224,57 @@ async fn build(
     priority: u8,
     embed: Option<Arc<dyn sapphire_framework_bridge::EmbedProvider>>,
     tmp: tempfile::TempDir,
-    server_first: bool,
     restarting: bool,
 ) -> Host {
     let ctx = ctx();
     let runtime_dir = tmp.path().join("run");
     std::fs::create_dir_all(&runtime_dir).unwrap();
 
-    let bridge_dir = BridgeDir::at(tmp.path().join("bridge")).unwrap();
-    let workgroup = match Workgroup::open(&bridge_dir).unwrap() {
-        // `create` refuses a host that already has a workgroup, which is exactly the
-        // restart case: the ledger, the node id and the device record are all still there.
-        Some(existing) => existing,
-        None => Workgroup::create(&bridge_dir, "converge", device_name, node_id).unwrap(),
-    };
-    // Written before the bridge starts, so its first Hello already carries it.
-    workgroup.set_priority(device_name, priority).unwrap();
-
-    let root = tmp.path().join("ws");
-    std::fs::create_dir_all(root.join(format!(".{}", ctx.app_name))).unwrap();
-    let root = root.canonicalize().unwrap();
-
-    let control = Endpoint::in_dir("bridge", runtime_dir.clone());
-    let mut bridge_runtime = None;
-    if !server_first {
-        bridge_runtime =
-            Some(start_bridge(net, node_id, &bridge_dir, &runtime_dir, embed.clone()).await);
+    // This device's own record, in the workspace's ledger. Written before the server
+    // starts, so its first Hello already carries the priority.
+    let root = workspace_root(&tmp);
+    let mut devices = Devices::open(&devices_dir(ctx, &root)).unwrap();
+    if devices.by_node_id(node_id).is_none() {
+        devices
+            .add(device_name, Some(node_id.to_owned()), None)
+            .unwrap();
     }
+    devices.set_priority(device_name, priority).unwrap();
 
-    // The app server, with sync wired the way an application wires it: the runtime reaches
-    // the bridge itself, and again whenever it loses it (#244). Through this host's own
-    // endpoint rather than `BridgeConnector::standard`, which would look the bridge up in the
-    // process environment — one value, two hosts.
+    let bridge_dir = BridgeDir::at(tmp.path().join("bridge")).unwrap();
+    let control = Endpoint::in_dir("bridge", runtime_dir.clone());
+    let bridge_runtime = start_bridge(&bridge_dir, &runtime_dir, embed.clone()).await;
+
     let endpoint = Endpoint::in_dir(ctx.app_name, runtime_dir.clone());
     // Each host its own selection: the hosts share this process's config directory.
     let selection = tmp.path().join("workspace.toml");
     let (runtime, mut server_task) = if restarting {
-        // A runtime of each build's own, as `sync_via_bridge` makes one: the old one must
-        // be gone for the new one to open the replica store.
-        let (endpoint, control) = (endpoint.clone(), control.clone());
+        // A runtime and a node of each build's own, as `p2p` makes them: the old ones must
+        // be gone for the new ones to open the replica store and take the node id.
+        let (endpoint, control, net, node_id, tmp_path) = (
+            endpoint.clone(),
+            control.clone(),
+            net.clone(),
+            node_id.to_owned(),
+            tmp.path().to_owned(),
+        );
         let build = move |_: &Settings| {
             AppServer::new(ctx, VERSION)
                 .endpoint(endpoint.clone())
                 .selection_file(selection.clone())
-                .sync(sync_runtime(ctx, &control))
+                .bridge_connector(BridgeConnector::at(control.clone(), "test", VERSION))
+                .sync(sync_runtime(ctx, node(&net, &node_id, &tmp_path), &control))
         };
         (
             None,
             tokio::spawn(sapphire_framework_server::serve_restarting(ctx, (), build)),
         )
     } else {
-        let runtime = sync_runtime(ctx, &control);
+        let runtime = sync_runtime(ctx, node(net, node_id, tmp.path()), &control);
         let server = AppServer::new(ctx, VERSION)
             .endpoint(endpoint.clone())
             .selection_file(selection)
+            .bridge_connector(BridgeConnector::at(control.clone(), "test", VERSION))
             .sync(Arc::clone(&runtime));
         (
             Some(runtime),
@@ -271,11 +282,6 @@ async fn build(
         )
     };
     wait_until_listening(&endpoint, "the app server", &mut server_task).await;
-
-    if server_first {
-        bridge_runtime =
-            Some(start_bridge(net, node_id, &bridge_dir, &runtime_dir, embed.clone()).await);
-    }
 
     // The fixture's own connection to the bridge, for asking it directly.
     let (control_client, _) = connect_or_absent(
@@ -313,32 +319,23 @@ async fn build(
         node_id: node_id.to_owned(),
         device_name: device_name.to_owned(),
         ws: root,
-        bridge_dir,
-        workgroup_id: workgroup.id,
         runtime_dir,
         client,
         net: net.clone(),
         bridge_client,
         runtime,
         server: Some(server_task),
-        bridge: bridge_runtime,
+        bridge: Some(bridge_runtime),
         embed,
         restarting,
     }
 }
 
-/// A sync runtime reaching the bridge at `control`, with the test's backfill timing.
-fn sync_runtime(ctx: &'static AppContext, control: &Endpoint) -> Arc<SyncRuntime> {
-    let runtime = Arc::new(
-        SyncRuntime::connecting(
-            ctx,
-            BridgeConnector::at(control.clone(), "test", VERSION),
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sapphire")),
-            ManagedBy::Service,
-        )
-        // Embedding asks this host's own bridge, not the process environment's.
-        .with_bridge_endpoint(control.clone()),
-    );
+/// A sync runtime over `node`, embedding through the bridge at `control`, with the test's
+/// backfill timing.
+fn sync_runtime(ctx: &'static AppContext, node: Arc<Node>, control: &Endpoint) -> Arc<SyncRuntime> {
+    // Embedding asks this host's own bridge, not the process environment's.
+    let runtime = Arc::new(SyncRuntime::new(ctx, node).with_bridge_endpoint(control.clone()));
     // A test cannot wait ten minutes: the primary fills in at once, and looks every second.
     runtime.set_backfill_timing(sapphire_framework_server::BackfillTiming {
         grace: Duration::ZERO,
@@ -353,7 +350,8 @@ impl Host {
         &self.node_id
     }
 
-    /// The sync runtime, while the app server runs. `None` once stopped.
+    /// The sync runtime, while the app server runs. `None` once stopped, and for a
+    /// restarting host.
     pub fn runtime(&self) -> Option<Arc<SyncRuntime>> {
         self.runtime.clone()
     }
@@ -363,13 +361,24 @@ impl Host {
         &self.bridge_client
     }
 
+    /// The workspace's devices and roles, as this host's node sees them.
+    pub async fn peers(&self) -> PeersResult {
+        let ws = self.workspace_id().await;
+        let answer: PeersResult = self
+            .client
+            .call(proto::SYNC_PEERS, serde_json::json!({}))
+            .await
+            .unwrap_or_else(|err| panic!("sync.peers on {}: {err}", self.node_id));
+        debug_assert!(answer.roles.iter().all(|r| r.workspace_id == ws));
+        answer
+    }
+
     /// The id of this host's own device record.
     pub async fn device_id(&self) -> GrainId {
-        Workgroup::open(&self.bridge_dir)
+        Devices::open(&devices_dir(ctx(), &self.ws))
             .unwrap()
-            .unwrap()
-            .this_device(&self.node_id)
-            .unwrap()
+            .by_node_id(&self.node_id)
+            .expect("this host's own record")
             .id
     }
 
@@ -409,28 +418,17 @@ impl Host {
     }
 
     /// Bring this host back, against the same directories, with sync wired but not enabled.
-    pub async fn restart(self, net: &LoopbackNetwork) -> Host {
-        self.rebuild(net, false).await
-    }
-
-    /// [`restart`](Self::restart), with the app server up before its bridge, as when a
-    /// service manager starts the two at once and the server wins (#244).
-    pub async fn restart_server_first(self, net: &LoopbackNetwork) -> Host {
-        self.rebuild(net, true).await
-    }
-
-    async fn rebuild(mut self, net: &LoopbackNetwork, server_first: bool) -> Host {
+    pub async fn restart(mut self, net: &LoopbackNetwork) -> Host {
         self.stop_bridge().await;
         let tmp = self
             .tmp
             .take()
             .expect("a host keeps its directories until it restarts");
         // Keep the priority already on disk rather than resetting it.
-        let priority = Workgroup::open(&self.bridge_dir)
+        let priority = Devices::open(&devices_dir(ctx(), &self.ws))
             .unwrap()
-            .expect("a restarting host has a workgroup")
-            .this_device(&self.node_id)
-            .unwrap()
+            .by_node_id(&self.node_id)
+            .expect("a restarting host has its record")
             .priority;
         let embed = self.embed.take();
         build(
@@ -440,7 +438,6 @@ impl Host {
             priority,
             embed,
             tmp,
-            server_first,
             self.restarting,
         )
         .await
@@ -476,29 +473,13 @@ impl Host {
         self.client = client;
     }
 
-    /// Start this host's bridge again after [`stop_bridge`](Self::stop_bridge), against the
-    /// same directories, as a service manager restarts a daemon that died.
-    pub async fn restart_bridge(&mut self) {
-        assert!(self.bridge.is_none(), "the bridge is still running");
-        let runtime = start_bridge(
-            &self.net,
-            &self.node_id,
-            &self.bridge_dir,
-            &self.runtime_dir,
-            self.embed.clone(),
-        )
-        .await;
-        self.bridge = Some(runtime);
-    }
-
     /// Stop this host's bridge, as if the daemon had died, and leave the app server running.
-    pub async fn stop_bridge(&mut self) {
+    async fn stop_bridge(&mut self) {
         if let Some(bridge) = self.bridge.take() {
             tear_down(bridge);
         }
-        // The socket file outlives the process that made it, exactly as it does in the
-        // field. Waiting here is what lets the restarted bridge reclaim it: `bind` unlinks a
-        // socket nothing answers, and until the old one stops answering it would fail.
+        // The socket file outlives the process that made it. Waiting here is what lets the
+        // restarted bridge reclaim it.
         wait_until_not_listening(&Endpoint::in_dir("bridge", self.runtime_dir.clone())).await;
     }
 }
@@ -506,34 +487,23 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         // A test ends here, inside an async context, so the teardown goes to a thread of its
-        // own — see [`tear_down`]. Detached rather than joined: this is only releasing the
-        // host's own resources, and nothing afterwards depends on it.
+        // own — see [`tear_down`].
         if let Some(bridge) = self.bridge.take() {
             std::thread::spawn(move || drop(bridge));
         }
     }
 }
 
-/// Enable sync on both hosts for one workspace, and make them able to reach each other.
+/// Make two hosts share one workspace, each in the other's ledger.
 ///
-/// The two halves of "these hosts share a workspace": the ledger, so each bridge knows the
+/// The two halves of "these hosts share a workspace": the ledger, so each node knows the
 /// other device, and the `sync-id`, so both servers agree which workspace it is. In the field
-/// both arrive by pairing and by the workspace itself being synced; a test has to say so.
+/// both arrive by pairing (`workspace join`); a test says so directly.
 pub fn introduce(a: &Host, b: &Host) {
-    // A workspace's identity is a grain-id in `.<app>/sync-id`, and it travels with the
-    // workspace. Minting one per host would make two unrelated workspaces that never merge.
-    let shared = GrainId::random();
-    for host in [a, b] {
-        std::fs::write(sync_id_path(host), format!("{shared}\n")).unwrap();
-    }
-    copy_device(a, b);
-    copy_device(b, a);
+    introduce_all(&[a, b]);
 }
 
 /// Introduce every pair of `hosts`: one shared workspace identity and full ledgers.
-///
-/// [`introduce`] is the two-host case; this is its n-host form, so a middle host and an
-/// unreachable one can be built with the same machinery.
 pub fn introduce_all(hosts: &[&Host]) {
     let shared = GrainId::random();
     for host in hosts {
@@ -553,41 +523,15 @@ fn sync_id_path(host: &Host) -> PathBuf {
     host.ws.join(format!(".{}", ctx().app_name)).join("sync-id")
 }
 
-/// Give `to` the record of `from`'s own device — the same id, the same node id.
-///
-/// The ledger is synced, so a device travels to another host with its id intact; the id is
-/// both the record's filename and the `Entry.author` of everything it wrote. Copying the
-/// record says exactly that.
-///
-/// The copy's *name* is prefixed with `~`, the largest printable ASCII character, so it
-/// sorts after the receiving host's own record — which matters to the `switchboard.rs`
-/// fixtures, where both hosts are joined to one workgroup and a name that sorted first
-/// would make the joiner's ledger ambiguous about which record is whose. Real resolution
-/// never guesses: `Workgroup::this_device` matches on node id, which a test record copied
-/// wholesale preserves.
+/// Give `to` the record of `from`'s own device, byte for byte: the ledger is synced, so a
+/// device travels to another host as the same file.
 fn copy_device(from: &Host, to: &Host) {
-    let workgroup = Workgroup::open(&from.bridge_dir).unwrap().unwrap();
-    let own = workgroup.this_device(&from.node_id).unwrap();
-    let source = from
-        .bridge_dir
-        .devices_dir(from.workgroup_id)
-        .join(own.file_name());
-    let text = std::fs::read_to_string(&source).unwrap();
-    let mut record: toml::Table = toml::from_str(&text).unwrap();
-    // `~` is the largest printable ASCII character, so this sorts last whatever the name is.
-    let name = record
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("peer")
-        .to_owned();
-    record.insert("name".into(), toml::Value::String(format!("~{name}")));
-
-    let destination = to
-        .bridge_dir
-        .devices_dir(to.workgroup_id)
-        .join(own.file_name());
-    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-    std::fs::write(&destination, toml::to_string_pretty(&record).unwrap()).unwrap();
+    let own = Devices::open(&devices_dir(ctx(), &from.ws))
+        .unwrap()
+        .by_node_id(&from.node_id)
+        .unwrap()
+        .clone();
+    Devices::write_record(&devices_dir(ctx(), &to.ws), &own).unwrap();
 }
 
 /// What a client says it is. The version must match the server's, or the handshake replaces
@@ -602,28 +546,24 @@ fn client_info(kind: &str) -> ClientInfo {
     }
 }
 
-/// Start `node_id`'s bridge on a runtime of its own — see [`Host`]'s `bridge` for why — and
-/// wait until it listens.
+/// Start a host's bridge on a runtime of its own — see [`Host`]'s `bridge` for why — and
+/// wait until it listens. It has no workgroup and a network of its own: it serves embedding
+/// and the relayed pages, not sync.
 async fn start_bridge(
-    net: &LoopbackNetwork,
-    node_id: &str,
     bridge_dir: &BridgeDir,
     runtime_dir: &std::path::Path,
     embed: Option<Arc<dyn sapphire_framework_bridge::EmbedProvider>>,
 ) -> tokio::runtime::Runtime {
-    // The bridge: control, data and the inbound peer loop, on this host's own endpoints.
-    //
-    // `wake_on_sync` is off deliberately: the exe a route names would be this test binary,
-    // and a bridge that started it would spawn a second copy of the test suite.
     let control = Endpoint::in_dir("bridge", runtime_dir.to_path_buf());
     let data = Endpoint::in_dir("bridge-data", runtime_dir.to_path_buf());
+    let alone = LoopbackNetwork::new();
     let build = {
-        let (net, node_id, bridge_dir) = (net.clone(), node_id.to_owned(), bridge_dir.clone());
+        let bridge_dir = bridge_dir.clone();
         let control = control.clone();
         move || {
             let bridge = Bridge::new(
                 bridge_dir.clone(),
-                Arc::new(net.transport(&node_id)),
+                Arc::new(alone.transport("bridge")),
                 VERSION,
             )
             .map(|bridge| {
@@ -635,13 +575,7 @@ async fn start_bridge(
                         use_default_relays: false,
                     })
                     .control_endpoint(control.clone())
-                    .data_endpoint(data.clone())
-                    // Short Hello timing, so an election settles in well under a second
-                    // instead of the field's default.
-                    .hello_timing(HelloTiming {
-                        interval: Duration::from_millis(100),
-                        dead: Duration::from_millis(600),
-                    });
+                    .data_endpoint(data.clone());
                 match &embed {
                     Some(provider) => bridge.embed_provider(Arc::clone(provider)),
                     None => bridge,
@@ -654,24 +588,13 @@ async fn start_bridge(
         .enable_all()
         .build()
         .expect("a runtime for the bridge");
-    // Served as the real process serves it, so `bridge.restart` brings a new bridge up on the
-    // same listeners rather than ending this one.
     let mut bridge_task = bridge_runtime.spawn(serve_restarting(build));
     wait_until_listening(&control, "the bridge", &mut bridge_task).await;
     bridge_runtime
 }
 
-/// Drop a bridge's runtime on a thread of its own.
-///
-/// Dropping a multi-threaded runtime is blocking work — it joins its workers and its
-/// blocking pool — and tokio refuses to do it on an async worker ("Cannot drop a runtime in
-/// a context where blocking is not allowed"). A thread of this test's own is where it
-/// belongs, and it is the honest model: this stands in for the bridge process exiting, and
-/// exiting is a thing a process does off to one side, not something the app server waits on.
-///
-/// The drop is what closes the control connections the bridge accepted. Leaving the runtime
-/// merely shut down in the background keeps those `serve_connection` tasks alive, which is
-/// how an app server ends up waiting forever on a bridge that is gone.
+/// Drop a bridge's runtime on a thread of its own: dropping a multi-threaded runtime is
+/// blocking work, which tokio refuses on an async worker.
 fn tear_down(runtime: tokio::runtime::Runtime) {
     std::thread::spawn(move || drop(runtime))
         .join()
@@ -771,15 +694,15 @@ pub async fn synced_triple(net: &LoopbackNetwork) -> (Host, Host, Host) {
     (a, s, b)
 }
 
-/// Wait until every host holds an open live session to every peer its bridge reports
-/// as connected.
+/// Wait until every host holds an open live session to every peer its node reports as
+/// connected.
 ///
 /// "Settled" is about the dialer, not the files: the initial exchange of each session is
 /// what catches a host up, and `open_live_session` returns only once both sides have said
 /// `Done` and `Settled`. An open session to a peer therefore means "caught up with that
 /// peer", which is the state the live-propagation tests need before they write anything.
 ///
-/// Unreachable peers are excluded by the bridge's own `connected` report — the loopback
+/// Unreachable peers are excluded by the node's own `connected` report — the loopback
 /// answers it from the partition's edges, so a host nobody can reach never blocks this.
 pub async fn settle(hosts: &[&Host]) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -790,11 +713,7 @@ pub async fn settle(hosts: &[&Host]) {
                 settled = false;
                 break;
             };
-            let peers = host
-                .bridge_client
-                .peers()
-                .await
-                .expect("the bridge answers peers");
+            let peers = host.peers().await;
             let connected: HashSet<GrainId> = peers
                 .peers
                 .iter()
@@ -828,13 +747,13 @@ pub async fn settle(hosts: &[&Host]) {
     }
 }
 
-/// Wait until every host's bridge reports `want` as the primary device of its workspace.
+/// Wait until every host's node reports `want` as the primary device of its workspace.
 pub async fn await_primary(hosts: &[&Host], want: GrainId) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let mut all = true;
         for host in hosts {
-            let peers = host.bridge().peers().await.expect("peers");
+            let peers = host.peers().await;
             let ws = host.workspace_id().await;
             if peers.roles_for(ws).and_then(|r| r.primary) != Some(want) {
                 all = false;
@@ -845,11 +764,7 @@ pub async fn await_primary(hosts: &[&Host], want: GrainId) {
         }
         if Instant::now() >= deadline {
             for host in hosts {
-                eprintln!(
-                    "peers of {}: {:?}",
-                    host.node_id(),
-                    host.bridge().peers().await
-                );
+                eprintln!("peers of {}: {:?}", host.node_id(), host.peers().await);
             }
             panic!("the hosts never agreed on {want}");
         }

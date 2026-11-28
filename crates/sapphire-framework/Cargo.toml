@@ -23,6 +23,8 @@ sync = ["dep:sapphire-framework-sync"]
 session = ["dep:sapphire-framework-session"]
 ipc = ["dep:sapphire-framework-ipc"]
 server = ["dep:sapphire-framework-server", "backend"]
+# The app server syncs over its own iroh endpoint (`AppServer::p2p`, #442).
+p2p = ["server", "sapphire-framework-server/p2p"]
 registry = ["dep:sapphire-framework-registry"]
 bridge = ["dep:sapphire-framework-bridge"]
 # The bridge's embedding component (local Qwen3-VL via candle, or REST). For apps that embed
@@ -39,7 +41,7 @@ package = ["eframe", "sapphire-framework-gui/package"]
 explorer = ["gui", "sapphire-framework-gui/explorer"]
 # `gui::mobile`: an app on a phone, hosting its bridge and server in-process over the
 # in-process IPC carrier (Android now, iOS to follow).
-mobile = ["eframe", "server", "bridge", "ipc", "sapphire-framework-gui/mobile"]
+mobile = ["eframe", "server", "p2p", "bridge", "ipc", "sapphire-framework-gui/mobile"]
 keys = ["dep:sapphire-framework-keys", "sapphire-framework-keys/axum"]
 service = ["dep:corundum-framework-service"]
 # The app server's HTTP listener (`AppServer::http`), every route but `/metrics` behind an
@@ -56,7 +58,7 @@ metrics = ["http", "sapphire-framework-server/metrics"]
 frontmatter = ["dep:sapphire-framework-frontmatter"]
 
 # Everything usable on a native host.
-native = ["workspace", "backend", "server", "bridge", "registry", "service"]
+native = ["workspace", "backend", "server", "p2p", "bridge", "registry", "service"]
 
 # ── store passthrough (apply to whichever crates are enabled) ───────────────
 redb-store = [

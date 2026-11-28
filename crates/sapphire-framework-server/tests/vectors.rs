@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use common::LoopbackNetwork;
 use common::{NODE_A, NODE_B};
 use sapphire_backend::protocol as proto;
 use sapphire_bridge_api::EmbedModelInfo;
-use sapphire_framework_bridge::{EmbedProvider, LoopbackNetwork};
+use sapphire_framework_bridge::EmbedProvider;
 
 /// A 3-dimensional model that counts the texts it embeds.
 struct CountingProvider(AtomicUsize);

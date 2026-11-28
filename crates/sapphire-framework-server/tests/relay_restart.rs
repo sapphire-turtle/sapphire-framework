@@ -6,9 +6,9 @@
 
 mod common;
 
+use common::LoopbackNetwork;
 use common::{NODE_A, start_host};
 use sapphire_bridge_api::StatusResult;
-use sapphire_framework_bridge::LoopbackNetwork;
 use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread")]

@@ -478,7 +478,7 @@ mod tests {
             .dir,
             PathBuf::from("/x")
         );
-        assert_eq!(API_VERSION, 7, "the crate's major is the API version");
+        assert_eq!(API_VERSION, 8, "the crate's major is the API version");
     }
 
     #[test]
@@ -511,16 +511,153 @@ pub const SYNC_DISABLE: &str = "sync.disable";
 /// Report the current workspace's replication state.
 pub const SYNC_STATUS: &str = "sync.status";
 
-/// Place a workspace's directory, by name or id.
-pub const SYNC_MAP: &str = "sync.map";
+/// Join the workspace a ticket names, placing it at a directory of this host. The joined
+/// workspace becomes the current one, and syncs. Answers [`SyncEnableResult`].
+pub const WORKSPACE_JOIN: &str = "workspace.join";
 
-/// Parameters of [`SYNC_MAP`]. The mapped directory becomes the current workspace.
+/// Parameters of [`WORKSPACE_JOIN`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct SyncMapParams {
-    /// The workspace, by name or id, as the workgroup lists it.
-    pub workspace: String,
-    /// Where the workspace's root is on this host.
+pub struct WorkspaceJoinParams {
+    /// The ticket, as `device invite` printed it on a member.
+    pub ticket: String,
+    /// Where the workspace's root goes on this host. Made when missing.
     pub dir: PathBuf,
+    /// The name this device joins as; the host's name when absent. Must be the name the
+    /// invite was issued for.
+    #[serde(default)]
+    pub device_name: Option<String>,
+    /// Take over the existing record of that name, keeping its device id: a device that
+    /// was a member before, re-pairing.
+    #[serde(default)]
+    pub claim: bool,
+}
+
+/// The current workspace's device ledger: [`DeviceListResult`].
+pub const DEVICE_LIST: &str = "device.list";
+/// Issue a ticket for a new device: [`DeviceInviteParams`] → [`DeviceInviteResult`].
+pub const DEVICE_INVITE: &str = "device.invite";
+/// Retire a device, which stops it connecting: [`DeviceSelector`] → [`DeviceInfo`].
+pub const DEVICE_RETIRE: &str = "device.retire";
+/// Bring a retired device back: [`DeviceSelector`] → [`DeviceInfo`].
+pub const DEVICE_RESTORE: &str = "device.restore";
+/// Change a device's record: [`DeviceSetParams`] → [`DeviceInfo`].
+pub const DEVICE_SET: &str = "device.set";
+
+/// One record of a workspace's device ledger.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceInfo {
+    /// Its device id, as content (`updated_by`) names it.
+    pub device_id: grain_id::GrainId,
+    /// Its name.
+    pub name: String,
+    /// Its node id, once it has paired.
+    pub node_id: Option<String>,
+    /// Its election priority.
+    pub priority: u8,
+    /// When it was retired, as RFC 3339, if it was.
+    pub retired_at: Option<String>,
+    /// Whether this is the device answering.
+    pub this_device: bool,
+}
+
+/// Result of [`DEVICE_LIST`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceListResult {
+    /// Every record, retired ones included.
+    pub devices: Vec<DeviceInfo>,
+}
+
+/// Parameters of [`DEVICE_INVITE`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceInviteParams {
+    /// What the new device will be called; it joins under this name.
+    pub name: String,
+    /// How long the ticket works, in seconds; ten minutes when absent.
+    #[serde(default)]
+    pub ttl_secs: Option<u64>,
+}
+
+/// Result of [`DEVICE_INVITE`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceInviteResult {
+    /// The ticket to hand to the new device, out of band.
+    pub ticket: String,
+}
+
+/// A device, by name or id.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceSelector {
+    /// The device's name or id. A name wins over an id that reads the same.
+    pub selector: String,
+}
+
+/// Parameters of [`DEVICE_SET`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceSetParams {
+    /// The device's name or id.
+    pub selector: String,
+    /// Its new election priority; 0 keeps it out of elections.
+    #[serde(default)]
+    pub priority: Option<u8>,
+}
+
+/// The devices of the current workspace and the roles elected among them.
+pub const SYNC_PEERS: &str = "sync.peers";
+
+/// The default election priority of a device record: a candidate like any other.
+pub const DEFAULT_PRIORITY: u8 = 1;
+
+fn default_priority() -> u8 {
+    DEFAULT_PRIORITY
+}
+
+/// Who was elected for one workspace.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct WorkspaceRoles {
+    /// The workspace.
+    pub workspace_id: grain_id::GrainId,
+    /// The primary device, if any candidate exists.
+    #[serde(default)]
+    pub primary: Option<grain_id::GrainId>,
+    /// The secondary device, if a second candidate exists.
+    #[serde(default)]
+    pub secondary: Option<grain_id::GrainId>,
+}
+
+/// One device of a workspace.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PeerInfo {
+    /// Its device id.
+    pub device_id: grain_id::GrainId,
+    /// Its name.
+    pub name: String,
+    /// Its iroh node id.
+    pub node_id: String,
+    /// Whether this server currently holds a connection to it.
+    pub connected: bool,
+    /// Its election priority, as its ledger record says.
+    #[serde(default = "default_priority")]
+    pub priority: u8,
+    /// Its availability tier, as its own Hello reports it (#190). `None` until measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<u8>,
+}
+
+/// Result of [`SYNC_PEERS`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PeersResult {
+    /// Every non-retired device of the workspace, this one included.
+    pub peers: Vec<PeerInfo>,
+    /// The elected roles. Empty means a full mesh: nobody was elected yet.
+    #[serde(default)]
+    pub roles: Vec<WorkspaceRoles>,
+}
+
+impl PeersResult {
+    /// The roles for `workspace_id`, if any were elected.
+    pub fn roles_for(&self, workspace_id: grain_id::GrainId) -> Option<&WorkspaceRoles> {
+        self.roles.iter().find(|r| r.workspace_id == workspace_id)
+    }
 }
 
 /// Result of [`SYNC_ENABLE`].

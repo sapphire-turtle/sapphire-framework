@@ -260,6 +260,7 @@ impl Workgroup {
             secret: ticket.secret,
             device_name: device_name.to_owned(),
             node_id: node_id.clone(),
+            claim: false,
         };
         let response = pairing::join(stream, request).await?;
         let (workgroup_id, workgroup_name, own, inviter) = match response {

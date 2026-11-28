@@ -61,6 +61,10 @@ pub enum FrameworkCommand {
     /// at a time.
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
+    /// List, invite, retire and restore the devices of the workspace this application
+    /// serves. Everything but `invite` works on the workspace's files when no server runs.
+    #[command(subcommand)]
+    Device(DeviceCommand),
     /// Add, list, retire, restore and rotate the API keys of the workspace this application
     /// serves — for clients that reach it over HTTP. Works on the workspace's files, with or
     /// without a running server; the keys sync with the workspace.
@@ -152,6 +156,7 @@ impl FrameworkCommand {
             }
             FrameworkCommand::Config(command) => config::config(ctx, owner, command, version).await,
             FrameworkCommand::Workspace(command) => command.dispatch(app, version).await,
+            FrameworkCommand::Device(command) => command.dispatch(ctx, version).await,
             FrameworkCommand::ApiKey(command) => {
                 api_key(ctx, &server(owner)?.profiles().list(), command)
             }
@@ -173,6 +178,165 @@ impl FrameworkCommand {
         }
     }
 }
+
+/// The `device` subcommands: the device ledger of the workspace this application serves.
+#[derive(Debug, clap::Subcommand)]
+pub enum DeviceCommand {
+    /// List the devices, retired ones included.
+    List,
+    /// Print a ticket a new device joins with (`workspace join <ticket>`). Needs the server.
+    Invite {
+        /// What the new device will be called; it joins under this name.
+        name: String,
+        /// How long the ticket works, in minutes.
+        #[arg(long, default_value_t = 10)]
+        ttl: u64,
+    },
+    /// Retire a device: it can no longer connect. Its id stays in the ledger, so content
+    /// that names it still resolves.
+    Retire {
+        /// The device's name or id.
+        device: String,
+    },
+    /// Bring a retired device back.
+    Restore {
+        /// The device's name or id.
+        device: String,
+    },
+    /// Change a device's record.
+    Set {
+        /// The device's name or id.
+        device: String,
+        /// Its election priority; 0 keeps it out of elections.
+        #[arg(long)]
+        priority: Option<u8>,
+    },
+}
+
+impl DeviceCommand {
+    /// Carry out the command, returning the process exit code.
+    pub async fn dispatch(self, ctx: &'static AppContext, version: &'static str) -> Result<i32> {
+        let app = ctx.app_name;
+        let client = try_connect_app(app, version).await?;
+        let outcome = match (self, client) {
+            (DeviceCommand::Invite { name, ttl }, Some(client)) => {
+                let invited: proto::DeviceInviteResult = client
+                    .call(
+                        proto::DEVICE_INVITE,
+                        proto::DeviceInviteParams {
+                            name: name.clone(),
+                            ttl_secs: Some(ttl.saturating_mul(60)),
+                        },
+                    )
+                    .await?;
+                println!("{}", invited.ticket);
+                eprintln!(
+                    "on the new device: {app} workspace join <ticket> --name {name}  (works for {ttl} min)"
+                );
+                return Ok(0);
+            }
+            (DeviceCommand::Invite { .. }, None) => {
+                println!("no {app} server is running; a ticket needs its endpoint");
+                return Ok(1);
+            }
+            (DeviceCommand::List, Some(client)) => {
+                let listed: proto::DeviceListResult = client
+                    .call(proto::DEVICE_LIST, serde_json::json!({}))
+                    .await?;
+                Listed(listed.devices)
+            }
+            (DeviceCommand::Retire { device }, Some(client)) => One(client
+                .call(
+                    proto::DEVICE_RETIRE,
+                    proto::DeviceSelector { selector: device },
+                )
+                .await?),
+            (DeviceCommand::Restore { device }, Some(client)) => One(client
+                .call(
+                    proto::DEVICE_RESTORE,
+                    proto::DeviceSelector { selector: device },
+                )
+                .await?),
+            (DeviceCommand::Set { device, priority }, Some(client)) => One(client
+                .call(
+                    proto::DEVICE_SET,
+                    proto::DeviceSetParams {
+                        selector: device,
+                        priority,
+                    },
+                )
+                .await?),
+            // No server: the ledger's files, of the workspace the selection file records.
+            (command, None) => {
+                let Some(selection) = SelectionFile::for_app(ctx).load(app)? else {
+                    eprintln!(
+                        "{app} serves no workspace yet: choose one with `{app} workspace select <dir>`"
+                    );
+                    return Ok(1);
+                };
+                let root = selection.root;
+                let done = match command {
+                    DeviceCommand::List => crate::devices::list(ctx, &root, None).map(Listed),
+                    DeviceCommand::Retire { device } => {
+                        crate::devices::retire(ctx, &root, &device, None).map(One)
+                    }
+                    DeviceCommand::Restore { device } => {
+                        crate::devices::restore(ctx, &root, &device, None).map(One)
+                    }
+                    DeviceCommand::Set { device, priority } => crate::devices::set(
+                        ctx,
+                        &root,
+                        &proto::DeviceSetParams {
+                            selector: device,
+                            priority,
+                        },
+                        None,
+                    )
+                    .map(One),
+                    DeviceCommand::Invite { .. } => unreachable!("answered above"),
+                };
+                match done {
+                    Ok(done) => done,
+                    Err(err) => {
+                        eprintln!("{err}");
+                        return Ok(1);
+                    }
+                }
+            }
+        };
+        match outcome {
+            Listed(devices) => {
+                for d in devices {
+                    let mark = if d.this_device { "*" } else { " " };
+                    let state = d
+                        .retired_at
+                        .map_or_else(String::new, |at| format!("  retired {at}"));
+                    println!(
+                        "{mark} {}  {}  priority {}{state}",
+                        d.name, d.device_id, d.priority
+                    );
+                }
+            }
+            One(d) => {
+                let state = d
+                    .retired_at
+                    .map_or_else(|| "active".to_owned(), |at| format!("retired {at}"));
+                println!(
+                    "{} ({}): priority {}, {state}",
+                    d.name, d.device_id, d.priority
+                );
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// What a `device` command has to print.
+enum DeviceOutcome {
+    Listed(Vec<proto::DeviceInfo>),
+    One(proto::DeviceInfo),
+}
+use DeviceOutcome::{Listed, One};
 
 /// `ctx`'s application's settings, or — when they cannot be read — every key at its
 /// default, after one warning on stderr naming the device file and the error.
@@ -271,7 +435,7 @@ async fn run_bridge_update(
 /// `init`, `select`, `sync`, `move` and `remove` go to the app's server over IPC,
 /// because the server owns the marker directories, the sync ids and which workspace it
 /// serves; `show` asks the server for its workspace and then the bridge for the workgroup's
-/// ledger. `init --remote-workspace` has the server resolve the name through the bridge.
+/// ledger. `join` pairs with a member and places the workspace here.
 #[derive(Debug, clap::Subcommand)]
 pub enum WorkspaceCommand {
     /// Create this app's workspace home in the given directory, and switch the server to it.
@@ -279,13 +443,27 @@ pub enum WorkspaceCommand {
         /// Where the workspace root goes, created if missing. Defaults to the app's
         /// default workspace, `<data dir>/workspaces/default`.
         dir: Option<PathBuf>,
-        /// Also start syncing it, which publishes it into the workgroup ledger.
+        /// Also start syncing it: this device becomes the first of its device ledger.
         #[arg(long)]
         sync: bool,
-        /// Sync it as this workspace of the workgroup, by name or id, instead of as a new
-        /// one: its files and settings arrive from the other devices.
-        #[arg(long, value_name = "NAME|ID", requires = "sync")]
-        remote_workspace: Option<String>,
+    },
+    /// Join a workspace another device syncs, with a ticket from `device invite` there.
+    ///
+    /// Pairs with that device, places the workspace at the directory, makes it the
+    /// server's workspace and syncs it: its files and settings arrive from the others.
+    Join {
+        /// The ticket, as `device invite` printed it.
+        ticket: String,
+        /// Where the workspace root goes, created if missing. Defaults to the app's
+        /// default workspace, `<data dir>/workspaces/default`.
+        dir: Option<PathBuf>,
+        /// The name the invite was issued for. Defaults to this host's name.
+        #[arg(long, value_name = "NAME", conflicts_with = "as_device")]
+        name: Option<String>,
+        /// Re-pair as the existing device NAME, keeping its device id: for a device that
+        /// was a member before. The invite must have been issued for NAME.
+        #[arg(long = "as", value_name = "NAME")]
+        as_device: Option<String>,
     },
     /// Switch the server to an existing workspace of this app.
     Select {
@@ -322,11 +500,13 @@ impl WorkspaceCommand {
     /// process's own, for the handshake.
     pub async fn dispatch(self, app: &'static str, version: &'static str) -> Result<i32> {
         match self {
-            WorkspaceCommand::Init {
+            WorkspaceCommand::Init { dir, sync } => workspace_init(app, version, dir, sync).await,
+            WorkspaceCommand::Join {
+                ticket,
                 dir,
-                sync,
-                remote_workspace,
-            } => workspace_init(app, version, dir, sync, remote_workspace).await,
+                name,
+                as_device,
+            } => workspace_join(app, version, ticket, dir, name, as_device).await,
             WorkspaceCommand::Select { dir, sync } => {
                 workspace_select(app, version, dir, sync).await
             }
@@ -395,6 +575,63 @@ fn api_key(
     }
 }
 
+/// `workspace join`: the server pairs and places the workspace, over IPC.
+///
+/// The server holds the endpoint the pairing runs on and is the process that goes on to
+/// sync the workspace, so the CLI only hands it the ticket. The workspace's `config.toml`
+/// is the one that arrives, not one written here first (#253).
+async fn workspace_join(
+    app: &'static str,
+    version: &'static str,
+    ticket: String,
+    dir: Option<PathBuf>,
+    name: Option<String>,
+    as_device: Option<String>,
+) -> Result<i32> {
+    let Some(client) = connect_cli(app, version).await? else {
+        println!("no {app} server is running");
+        return Ok(1);
+    };
+    let dir = workspace_dir(app, dir)?;
+    let claim = as_device.is_some();
+    let joined: proto::SyncEnableResult = client
+        .call(
+            proto::WORKSPACE_JOIN,
+            proto::WorkspaceJoinParams {
+                ticket,
+                dir: dir.clone(),
+                device_name: as_device.or(name),
+                claim,
+            },
+        )
+        .await?;
+    println!(
+        "joined workspace {} in {}",
+        joined.workspace_id,
+        dir.display()
+    );
+    println!("the {app} server now serves it, syncing");
+    Ok(0)
+}
+
+/// A CLI connection to `app`'s server, or `None` when none is running.
+pub(crate) async fn connect_cli(
+    app: &'static str,
+    version: &'static str,
+) -> Result<Option<sapphire_ipc::Client>> {
+    let endpoint = Endpoint::for_app(app)?;
+    let client_info = ClientInfo {
+        kind: "cli".to_owned(),
+        version: version.to_owned(),
+        api: proto::API_VERSION,
+        app_api: None,
+        pid: std::process::id(),
+    };
+    Ok(sapphire_ipc::connect_or_absent(&endpoint, app, client_info)
+        .await?
+        .map(|(client, _)| client))
+}
+
 /// `workspace init`: the server does the creating, over IPC.
 ///
 /// The server owns the marker, the registry and the sync ids, so a workspace created
@@ -404,15 +641,11 @@ fn api_key(
 /// its state is printed after, so an unjoined host's "no workgroup knows it yet" is
 /// plain.
 ///
-/// `--remote-workspace` goes to `sync.map` instead, which makes the marker and takes the
-/// workgroup's identity in one step: the workspace's `config.toml` is the one that
-/// arrives, not one written here first (#253).
 async fn workspace_init(
     app: &'static str,
     version: &'static str,
     dir: Option<PathBuf>,
     sync: bool,
-    remote_workspace: Option<String>,
 ) -> Result<i32> {
     let endpoint = Endpoint::for_app(app)?;
     let client_info = ClientInfo {
@@ -429,28 +662,6 @@ async fn workspace_init(
     };
 
     let dir = workspace_dir(app, dir)?;
-    if let Some(selector) = remote_workspace {
-        // `sync.map` needs the folder; `workspace.init` makes its own.
-        std::fs::create_dir_all(&dir)?;
-        let mapped: proto::SyncEnableResult = client
-            .call(
-                proto::SYNC_MAP,
-                proto::SyncMapParams {
-                    workspace: selector.clone(),
-                    dir: dir.clone(),
-                },
-            )
-            .await?;
-        println!(
-            "initialized {app} workspace in {} from {selector}",
-            dir.display()
-        );
-        println!(
-            "the {app} server now serves it, syncing as {}",
-            mapped.workspace_id
-        );
-        return Ok(0);
-    }
     let result: proto::WorkspaceInitResult = client
         .call(proto::WORKSPACE_INIT, proto::WorkspaceInitParams { dir })
         .await?;
@@ -1067,22 +1278,29 @@ mod tests {
             vec!["app", "workspace", "sync", "enable"],
             vec!["app", "workspace", "sync", "disable"],
             vec!["app", "workspace", "sync", "status"],
+            vec!["app", "workspace", "join", "sapphire:ticket"],
             vec![
                 "app",
                 "workspace",
-                "init",
-                "--sync",
-                "--remote-workspace=Ledger",
-            ],
-            vec![
-                "app",
-                "workspace",
-                "init",
+                "join",
+                "sapphire:ticket",
                 "papers",
-                "--sync",
-                "--remote-workspace",
-                "Ledger",
+                "--name",
+                "phone",
             ],
+            vec![
+                "app",
+                "workspace",
+                "join",
+                "sapphire:ticket",
+                "--as",
+                "laptop",
+            ],
+            vec!["app", "device", "list"],
+            vec!["app", "device", "invite", "phone", "--ttl", "30"],
+            vec!["app", "device", "retire", "phone"],
+            vec!["app", "device", "restore", "phone"],
+            vec!["app", "device", "set", "phone", "--priority", "2"],
             vec!["app", "workspace", "move", "../papers"],
             vec!["app", "workspace", "remove"],
             vec!["app", "workspace", "remove", "--delete"],
@@ -1092,8 +1310,8 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_workspace_needs_sync() {
-        let args = ["app", "workspace", "init", "--remote-workspace=Ledger"];
+    fn a_join_takes_a_name_or_a_claim_not_both() {
+        let args = ["app", "workspace", "join", "t", "--name", "a", "--as", "b"];
         assert!(Probe::try_parse_from(args).is_err());
     }
 

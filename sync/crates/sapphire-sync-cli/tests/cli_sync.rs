@@ -1,10 +1,9 @@
 //! The app's `sync` verb against a real in-process server: status rows and the
 //! disable round trip.
 //!
-//! One in-process host, the way the headless edition's `tests/serve.rs` builds it but with the bridge
-//! replaced by the server crate's `test-util` `StubBridge` (a stand-in over a
-//! `Connection::pair`: `BridgeClient::connect` would need a running daemon, and
-//! starting one is Task 4's e2e harness). The test drives the very pieces
+//! One in-process host, the way the headless edition's `tests/serve.rs` builds it: its
+//! endpoint a lone loopback node (`test-util`'s `lone_runtime`). The test drives the very
+//! pieces
 //! `sapphire_sync_server::build_serve()` wires — `SyncRuntime` mounted with
 //! `AppServer::sync`, the app's rows mounted with `AppServer::status_rows` —
 //! and the app's own `sync::dispatch`, so the assertions cover the wiring, not
@@ -13,9 +12,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use sapphire_framework_server::sync::testing::StubBridge;
-use sapphire_framework_server::{AppServer, StatusRow, SyncRuntime};
-use sapphire_ipc::{ManagedBy, probe};
+use sapphire_framework_server::sync::testing::lone_runtime;
+use sapphire_framework_server::{AppServer, StatusRow};
+use sapphire_ipc::probe;
 use sapphire_sync_cli::{cli, sync};
 use sapphire_sync_core::CTX;
 use sapphire_sync_core::framework::backend::protocol as proto;
@@ -133,15 +132,9 @@ async fn disable_unregisters_drops_the_row_and_reenables_with_the_same_id() {
 
     let root = workspace_root(tmp.path(), "notes");
 
-    // The host: the real runtime over the stub bridge, mounted with the real
+    // The host: the real runtime on a lone loopback node, mounted with the real
     // status rows from the app's server — the `build_serve` wiring.
-    let (stub, bridge_client) = StubBridge::start().await;
-    let runtime = Arc::new(SyncRuntime::new(
-        &CTX,
-        bridge_client,
-        std::env::current_exe().unwrap(),
-        ManagedBy::Service,
-    ));
+    let runtime = lone_runtime(&CTX, &tmp.path().join("node"));
     let rows = sapphire_sync_server::status_rows(Arc::clone(&runtime));
     let rows = Arc::clone(&rows) as Arc<dyn Fn() -> Vec<StatusRow> + Send + Sync>;
     let server = AppServer::new(&CTX, env!("CARGO_PKG_VERSION"))
@@ -198,10 +191,9 @@ async fn disable_unregisters_drops_the_row_and_reenables_with_the_same_id() {
     .await
     .unwrap();
     assert_eq!(code, 0, "a successful disable exits 0");
-    assert_eq!(
-        stub.seen.lock().expect("stub").unregistrations,
-        vec![id],
-        "the disabled workspace is unregistered with the bridge"
+    assert!(
+        runtime.node().workspaces().is_empty(),
+        "the disabled workspace is left"
     );
     assert_eq!(
         rows(),
@@ -217,10 +209,9 @@ async fn disable_unregisters_drops_the_row_and_reenables_with_the_same_id() {
     .await
     .unwrap();
     assert_eq!(code, 0, "an idempotent disable exits 0 too");
-    assert_eq!(
-        stub.seen.lock().expect("stub").unregistrations,
-        vec![id],
-        "nothing left to unregister"
+    assert!(
+        runtime.node().workspaces().is_empty(),
+        "nothing left to leave"
     );
 
     // Re-enable the way `workspace init --sync` does — the framework's
@@ -265,7 +256,6 @@ async fn disable_unregisters_drops_the_row_and_reenables_with_the_same_id() {
     // released when the listener instance is dropped, which the abort's unwind
     // does before this test's guards are gone.
     handle.abort();
-    drop(stub);
     drop(_env);
     drop(_lock);
 }

@@ -6,8 +6,9 @@ use sapphire_bridge_api::settings::{EntryValue, Process};
 use sapphire_bridge_api::{ConfigEntry, Entry, Scope, Value};
 use sapphire_framework_bridge::{Bridge, BridgeDir, LoopbackNetwork, NetConfig};
 use sapphire_framework_gui::client::*;
-use sapphire_framework_server::{AppServer, BridgeConnector, Settings, SyncRuntime};
-use sapphire_ipc::{Endpoint, ManagedBy};
+use sapphire_framework_server::sync::testing::lone_runtime;
+use sapphire_framework_server::{AppServer, BridgeConnector, Settings};
+use sapphire_ipc::Endpoint;
 use sapphire_workspace::{AppContext, AppKind};
 
 static CTX: AppContext = AppContext::new("sapphire-guitest");
@@ -147,15 +148,14 @@ async fn start_bridge_as(
 /// A sync-mounted app server on the fixture's endpoint, reaching the fixture's bridge
 /// whenever one runs.
 async fn start_server(f: &Fixture) -> tokio::task::JoinHandle<()> {
-    let runtime = Arc::new(SyncRuntime::connecting(
+    let runtime = lone_runtime(
         &CTX,
-        BridgeConnector::at(f.bridge.clone(), "test", "0.0.0"),
-        PathBuf::from("/bin/true"),
-        ManagedBy::Service,
-    ));
+        &std::env::temp_dir().join(format!("gui-node-{}", std::process::id())),
+    );
     let server = AppServer::new(&CTX, "0.0.0")
         .endpoint(f.endpoints.app.clone())
         .signals(false)
+        .bridge_connector(BridgeConnector::at(f.bridge.clone(), "test", "0.0.0"))
         .sync(runtime);
     let task = tokio::spawn(async move {
         let _ = server.run().await;
@@ -357,68 +357,23 @@ async fn workspace_init_sync_toggle_and_switch() {
 
 /// A workgroup, a running server, and one synced workspace published into the ledger.
 /// Returns the client and the published workspace's id.
-async fn published_workspace(f: &Fixture) -> (FrameworkClient, grain_id::GrainId) {
-    let client = spawn(f);
-    wait(|| async { client.snapshot().bridge.up().is_some() }).await;
-    let id = client.send(Command::WorkgroupCreate {
-        name: "home".into(),
-        device_name: "desk".into(),
-    });
-    outcome(&client, id).await.unwrap();
-    wait(|| async { client.snapshot().server.up().is_some() }).await;
-
-    let dir = f.tmp.path().join("notes");
-    std::fs::create_dir_all(&dir).unwrap();
-    let id = client.send(Command::WorkspaceInit { dir, sync: true });
-    outcome(&client, id).await.unwrap();
-    wait(|| async {
-        client
-            .snapshot()
-            .bridge
-            .up()
-            .is_some_and(|b| b.ledger.iter().any(|w| w.app_name == APP.app_name))
-    })
-    .await;
-    let workspace_id = client.snapshot().bridge.up().unwrap().ledger[0].workspace_id;
-    (client, workspace_id)
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn workspace_map_creates_the_folder_and_syncs_it_under_the_ledger_id() {
+async fn workspace_map_points_to_workspace_join() {
     let f = fixture();
     let _bridge = start_bridge(&f).await;
     let _server = start_server(&f).await;
-    let (client, workspace_id) = published_workspace(&f).await;
+    let client = spawn(&f);
+    wait(|| async { client.snapshot().server.up().is_some() }).await;
 
-    // Switch this host to another workspace, so the published one is one it does not
-    // serve — what "Bring to this host…" offers.
-    let plain = f.tmp.path().join("plain");
-    std::fs::create_dir_all(&plain).unwrap();
-    let id = client.send(Command::WorkspaceInit {
-        dir: plain,
-        sync: false,
-    });
-    outcome(&client, id).await.unwrap();
-
-    // A folder that does not exist yet, as `bring_target` makes it.
+    // A workspace is no longer placed by its id: a device joins it with a ticket (#442).
     let dir = f.tmp.path().join("elsewhere").join("notes");
     let id = client.send(Command::WorkspaceMap {
-        workspace_id,
+        workspace_id: grain_id::GrainId::random(),
         dir: dir.clone(),
     });
-    assert_eq!(outcome(&client, id).await, Ok(CommandOutput::Done));
-    assert!(
-        dir.join(format!(".{}", APP.app_name)).is_dir(),
-        "the marker"
-    );
-    wait(|| async {
-        client.snapshot().server.up().is_some_and(|s| {
-            s.current
-                .as_ref()
-                .is_some_and(|w| w.sync.enabled && w.workspace_id == Some(workspace_id))
-        })
-    })
-    .await;
+    let err = outcome(&client, id).await.unwrap_err();
+    assert!(err.message.contains("workspace join"), "{err:?}");
+    assert!(!dir.exists(), "nothing is made");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1027,22 +982,21 @@ async fn linked_fetches_the_summary_and_the_workgroup_s_workspaces() {
     let f = fixture();
     let _bridge = start_bridge(&f).await;
     let _server = start_server(&f).await;
-    let (_publisher, _) = published_workspace(&f).await;
+    let publisher = spawn(&f);
+    wait(|| async { publisher.snapshot().bridge.up().is_some() }).await;
+    let id = publisher.send(Command::WorkgroupCreate {
+        name: "home".into(),
+        device_name: "desk".into(),
+    });
+    outcome(&publisher, id).await.unwrap();
     let config = ClientConfig {
         bridge_pages: BridgePages::Linked,
         ..config(&f)
     };
     let client =
         FrameworkClient::spawn(&tokio::runtime::Handle::current(), config, Arc::new(|| {}));
-    // The Workspaces page lists the workgroup's workspaces to bring onto this device.
-    wait(|| async {
-        client
-            .snapshot()
-            .bridge
-            .up()
-            .is_some_and(|b| !b.ledger.is_empty())
-    })
-    .await;
+    // The linked pages fetch the bridge's summary.
+    wait(|| async { client.snapshot().bridge.up().is_some() }).await;
     // The embedding settings are Sapphire Bridge's window's to show.
     assert!(client.snapshot().bridge.up().unwrap().embedding.is_none());
 }

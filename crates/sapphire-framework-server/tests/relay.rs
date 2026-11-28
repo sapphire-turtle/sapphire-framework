@@ -12,8 +12,8 @@ use std::time::Duration;
 use sapphire_bridge_api::{BRIDGE_NOT_RUNNING, StatusResult};
 use sapphire_bridge_client::BridgeClient;
 use sapphire_framework_server::sync::testing::StubBridge;
-use sapphire_framework_server::{AppServer, BridgeConnector, SyncRuntime};
-use sapphire_ipc::{ClientInfo, Endpoint, Error, ManagedBy, codes, connect_or_absent};
+use sapphire_framework_server::{AppServer, BridgeConnector};
+use sapphire_ipc::{ClientInfo, Endpoint, Error, codes, connect_or_absent};
 use sapphire_workspace::{AppContext, AppKind};
 use serde_json::{Value, json};
 
@@ -240,30 +240,4 @@ async fn the_bridges_own_errors_come_back_unchanged() {
     assert_eq!(e.code, codes::METHOD_NOT_FOUND);
     assert_eq!(e.message, "the stub has no answer for embed.settings");
     assert_eq!(stub.calls().len(), 1, "the bridge was asked");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_synced_server_relays_over_the_sync_connection() {
-    let (bridges, attempts) = (Bridges::default(), Arc::<AtomicUsize>::default());
-    let (_stub, bridge) = StubBridge::start().await;
-    let connector = queued(&bridges, &attempts);
-    let f = Fixture::start(|server| {
-        let runtime = Arc::new(SyncRuntime::new(
-            &CTX,
-            bridge,
-            "/bin/true".into(),
-            ManagedBy::Service,
-        ));
-        server.sync(runtime).bridge_connector(connector)
-    })
-    .await;
-
-    let status: StatusResult =
-        serde_json::from_value(f.call("bridge.status", json!({})).await.unwrap()).unwrap();
-    assert_eq!(status.version, "stub");
-    assert_eq!(
-        attempts.load(Ordering::Relaxed),
-        0,
-        "the relay must not make a connection of its own"
-    );
 }

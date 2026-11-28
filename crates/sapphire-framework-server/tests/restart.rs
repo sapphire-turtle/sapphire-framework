@@ -264,7 +264,7 @@ async fn run_cannot_restart() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_with_sync_reopens_the_replica_store() {
-    let net = sapphire_framework_bridge::LoopbackNetwork::new();
+    let net = common::LoopbackNetwork::new();
     let mut host = common::start_host_restarting(&net, common::NODE_A, "host-a").await;
     common::enable_sync(&host).await;
     let status: proto::SyncStatusResult = host

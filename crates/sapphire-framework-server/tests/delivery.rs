@@ -7,9 +7,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use common::LoopbackNetwork;
 use sapphire_backend::BackendEvent;
 use sapphire_backend::protocol as proto;
-use sapphire_framework_bridge::LoopbackNetwork;
 
 mod common;
 use common::{Host, start_host};

@@ -36,7 +36,7 @@
 #[path = "e2e/common/mod.rs"]
 mod common;
 
-use sapphire_sync_core::framework::bridge::LoopbackNetwork;
+use sapphire_framework_net::peer::LoopbackNetwork;
 use sapphire_sync_core::framework::sync::DEFAULT_MAX_FILE_SIZE;
 
 /// The ignore rule and the size limit, both at the files on the two roots.

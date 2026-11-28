@@ -1,8 +1,8 @@
 //! Two complete sapphire-sync hosts, built from the real pieces.
 //!
-//! A *host* is a bridge, an app server and a workspace — everything a machine runs, and
-//! nothing a machine does not. Two of them on one [`LoopbackNetwork`] are the whole
-//! architecture in miniature: client → app server → bridge → peer bridge → peer app
+//! A *host* is an app server, its sync node and a workspace — everything a machine runs,
+//! and nothing a machine does not. Two of them on one [`LoopbackNetwork`] are the whole
+//! architecture in miniature: client → app server → its node → peer node → peer app
 //! server → files, which is what the scenario tests exercise. The harness models the
 //! framework's own `sapphire-framework-server/tests/common/mod.rs` — the same structure
 //! and the same polling discipline (deadlines and conditions, never a blind sleep) —
@@ -10,9 +10,9 @@
 //! name, and the wiring `sapphire_sync_server::build_serve` builds for one host, twice.
 //!
 //! Everything is in this process rather than spawned. A spawned app server finds its
-//! bridge through `SAPPHIRE_RUNTIME_DIR`, and that is one variable in one environment:
+//! socket through `SAPPHIRE_RUNTIME_DIR`, and that is one variable in one environment:
 //! two hosts cannot hold two values of it. So the harness constructs everything
-//! explicitly, one bridge and one app server per host, each against its own runtime
+//! explicitly, one app server per host, each against its own runtime
 //! directory (`host-<name>/run`) — which is what separates the hosts' IPC endpoints on
 //! both carriers: on Unix the endpoint's directory *is* the socket path; on Windows the
 //! pipe name is salted with a hash of the directory (framework PR #152), so same-named
@@ -39,19 +39,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sapphire_bridge_api::GrainId;
-use sapphire_bridge_client::BridgeClient;
+use grain_id::GrainId;
+pub use sapphire_framework_net::peer::LoopbackNetwork;
+use sapphire_registry::Devices;
 use sapphire_sync_core::CTX;
 use sapphire_sync_core::framework::backend::protocol as proto;
-use sapphire_sync_core::framework::bridge::{
-    Bridge, BridgeDir, LoopbackNetwork, NetConfig, Workgroup,
-};
-use sapphire_sync_core::framework::ipc::{
-    Client, ClientInfo, Endpoint, ManagedBy, connect_or_absent, probe,
-};
-use sapphire_sync_core::framework::server::{AppServer, SyncRuntime};
+use sapphire_sync_core::framework::ipc::{Client, ClientInfo, Endpoint, connect_or_absent, probe};
+use sapphire_sync_core::framework::server::sync::node::devices_dir;
+use sapphire_sync_core::framework::server::{AppServer, Node, SyncRuntime};
 use sapphire_sync_core::framework::workspace::AppContext;
-use toml::Table;
 
 /// The node id of the first host: 64 lowercase hex digits, as the ledger wants them.
 pub const NODE_A: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -88,7 +84,7 @@ pub fn ctx() -> &'static AppContext {
     &CTX
 }
 
-/// One machine: its bridge, its app server and its workspace.
+/// One machine: its app server, its sync node and its workspace.
 pub struct Host {
     /// Kept for the host's whole life; the temp directory is removed on drop.
     tmp: Option<tempfile::TempDir>,
@@ -96,42 +92,21 @@ pub struct Host {
     node_id: String,
     /// The workspace root: the one this host's server serves.
     pub ws: PathBuf,
-    /// The bridge directory and the workgroup this host belongs to.
-    pub bridge_dir: BridgeDir,
-    pub workgroup_id: GrainId,
     /// Where this host's sockets live.
     runtime_dir: PathBuf,
     /// This host's connection to its own app server: the "client" end of the picture.
     pub client: Client,
-    /// The host's connection to its own bridge, for fixtures that settle sessions.
-    pub bridge_client: Arc<BridgeClient>,
     /// The sync runtime, held so teardown drops it and releases the replica store.
     runtime: Option<Arc<SyncRuntime>>,
     server: Option<tokio::task::JoinHandle<sapphire_sync_core::framework::server::Result<()>>>,
-    /// The bridge runs on its own runtime, because a bridge is its own process.
-    ///
-    /// A bridge is its own *process*: killing it must close the control connections it
-    /// already accepted, or an app server would keep talking to a corpse. A runtime is
-    /// the only thing that owns those connections — aborting `run` never touches the
-    /// `serve_connection` tasks it spawned. So the bridge gets a runtime of its own.
-    bridge: Option<tokio::runtime::Runtime>,
 }
 
-/// A fresh host with a bridge and an app server of its own, sync wired but not enabled.
+/// A fresh host with an app server of its own, sync wired but not enabled.
 pub async fn start_host(net: &LoopbackNetwork, node_id: &str, device_name: &str) -> Host {
     let tmp = tempfile::tempdir().expect("a host tree");
     let ctx = ctx();
     let runtime_dir = tmp.path().join("run");
     std::fs::create_dir_all(&runtime_dir).unwrap();
-
-    let bridge_dir = BridgeDir::at(tmp.path().join("bridge")).unwrap();
-    // One workgroup per host, each founded with its own device record — the framework
-    // harness's exact shape. The hosts are made able to reach each other not by
-    // sharing a workgroup id but by holding the same device ledger: [`introduce`]
-    // copies each host's own record into the other's ledger, which is the state a real
-    // pairing leaves (the ledger is synced, so every device record travels to every
-    // device). Routing is keyed by the workspace's sync-id, not the workgroup id.
-    let founded = Workgroup::create(&bridge_dir, "sync-e2e", device_name, node_id).unwrap();
 
     // The workspace root with its marker directory: the shape
     // `Workspace::from_root` accepts.
@@ -139,53 +114,20 @@ pub async fn start_host(net: &LoopbackNetwork, node_id: &str, device_name: &str)
     std::fs::create_dir_all(root.join(format!(".{}", ctx.app_name))).unwrap();
     let root = root.canonicalize().unwrap();
 
-    // The bridge: control, data and the inbound peer loop, on this host's own endpoints.
-    //
-    // `wake_on_sync` is off deliberately: the exe a route names would be this test
-    // binary, and a bridge that started it would spawn a second copy of the test suite.
-    let control = Endpoint::in_dir("bridge", runtime_dir.clone());
-    let data = Endpoint::in_dir("bridge-data", runtime_dir.clone());
-    let bridge = Bridge::new(
-        bridge_dir.clone(),
-        Arc::new(net.transport(node_id)),
-        VERSION,
-    )
-    .unwrap()
-    .net(NetConfig {
-        wake_on_sync: false,
-        discovery: false,
-        relays: Vec::new(),
-        use_default_relays: false,
-    })
-    .control_endpoint(control.clone())
-    .data_endpoint(data);
-    let bridge_runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime for the bridge");
-    bridge_runtime.spawn(async move {
-        let _ = bridge.run().await;
-    });
-    wait_until_listening(&control, "the bridge").await;
+    // This device's record in the workspace's ledger; [`introduce`] copies it to the other
+    // host's, the state a real pairing leaves.
+    Devices::open(&devices_dir(ctx, &root))
+        .unwrap()
+        .add(device_name, Some(node_id.to_owned()), None)
+        .unwrap();
 
-    // The app server's connection to its own bridge, at this host's endpoint rather
-    // than through `BridgeClient::connect`, which would look the bridge up in the
-    // process environment — one value, two hosts.
-    let bridge_client = Arc::new(
-        BridgeClient::connect_at(&control, "test", VERSION)
-            .await
-            .unwrap()
-            .expect("the bridge is listening"),
-    );
-
-    // The app server, with sync wired the way `sapphire_sync_server::build_serve` wires it.
+    // The app server, with sync on a node of its own, as `build_serve`'s `p2p` wires it but
+    // on the loopback network.
+    let data = tmp.path().join("node");
+    std::fs::create_dir_all(&data).unwrap();
+    let node = Node::new(ctx, Arc::new(net.transport(node_id)), &data);
+    let runtime = Arc::new(SyncRuntime::new(ctx, Arc::new(node)));
     let endpoint = Endpoint::in_dir(ctx.app_name, runtime_dir.clone());
-    let runtime = Arc::new(SyncRuntime::new(
-        ctx,
-        Arc::clone(&bridge_client),
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sapphire-sync")),
-        ManagedBy::Service,
-    ));
     // Both hosts share the process's `CTX`, so each keeps its selected workspace in a
     // file of its own rather than the shared config directory.
     let server = AppServer::new(ctx, VERSION)
@@ -209,20 +151,14 @@ pub async fn start_host(net: &LoopbackNetwork, node_id: &str, device_name: &str)
         .await
         .expect("selecting the host's workspace");
 
-    let workgroup_id = founded.id;
-
     Host {
         tmp: Some(tmp),
         node_id: node_id.to_owned(),
         ws: root,
-        bridge_dir,
-        workgroup_id,
         runtime_dir,
         client,
-        bridge_client,
         runtime: Some(runtime),
         server: Some(server_task),
-        bridge: Some(bridge_runtime),
     }
 }
 
@@ -238,22 +174,9 @@ impl Host {
     }
 }
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        // A test ends here, inside an async context, so the teardown goes to a thread of
-        // its own: dropping a multi-threaded runtime is blocking work and tokio refuses
-        // to do it on an async worker. Detached rather than joined — this is only
-        // releasing the host's own resources, and nothing afterwards depends on it. The
-        // drop is what closes the control connections the bridge accepted.
-        if let Some(bridge) = self.bridge.take() {
-            std::thread::spawn(move || drop(bridge));
-        }
-    }
-}
-
 /// Enable sync on both hosts for one workspace, and make them able to reach each other.
 ///
-/// The two halves of "these hosts share a workspace": the ledger, so each bridge knows
+/// The two halves of "these hosts share a workspace": the ledger, so each node knows
 /// the other device, and the `sync-id`, so both servers agree which workspace it is. In
 /// the field both arrive by pairing and by the workspace itself being synced; a test has
 /// to say so. The sync-id here is the *whole* identity: the registry `config.toml` entry
@@ -276,41 +199,15 @@ fn sync_id_path(host: &Host) -> PathBuf {
     host.ws.join(format!(".{}", ctx().app_name)).join("sync-id")
 }
 
-/// Give `to` the record of `from`'s own device — the same id, the same node id.
-///
-/// The ledger is synced, so a device travels to another host with its id intact; the id
-/// is both the record's filename and the `Entry.author` of everything it wrote. Copying
-/// the record says exactly that.
-///
-/// The copy's *name* is prefixed with `~`, the largest printable ASCII character, so it
-/// sorts after the receiving host's own record — which matters to a joiner's ledger,
-/// where both hosts are joined to one workgroup and a name that sorted first would make
-/// the ledger ambiguous about which record is whose. Real resolution never guesses:
-/// `Workgroup::this_device` matches on node id, which a record copied wholesale
-/// preserves.
+/// Give `to` the record of `from`'s own device, byte for byte: the ledger is synced, so a
+/// device travels to another host as the same file, with its id intact.
 fn copy_device(from: &Host, to: &Host) {
-    let workgroup = Workgroup::open(&from.bridge_dir).unwrap().unwrap();
-    let own = workgroup.this_device(from.node_id()).unwrap();
-    let source = from
-        .bridge_dir
-        .devices_dir(from.workgroup_id)
-        .join(own.file_name());
-    let text = std::fs::read_to_string(&source).unwrap();
-    let mut record: Table = toml::from_str(&text).unwrap();
-    let name = record
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("peer")
-        .to_owned();
-    // `~` is the largest printable ASCII character, so this sorts last whatever the name is.
-    record.insert("name".into(), toml::Value::String(format!("~{name}")));
-
-    let destination = to
-        .bridge_dir
-        .devices_dir(to.workgroup_id)
-        .join(own.file_name());
-    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-    std::fs::write(&destination, toml::to_string_pretty(&record).unwrap()).unwrap();
+    let own = Devices::open(&devices_dir(ctx(), &from.ws))
+        .unwrap()
+        .by_node_id(from.node_id())
+        .unwrap()
+        .clone();
+    Devices::write_record(&devices_dir(ctx(), &to.ws), &own).unwrap();
 }
 
 /// What a client of the app server says it is. The API version must match the
@@ -357,7 +254,7 @@ where
     }
 }
 
-/// Wait until every host holds an open live session to every peer its bridge reports as
+/// Wait until every host holds an open live session to every peer its node reports as
 /// connected.
 ///
 /// "Settled" is about the dialer, not the files: the initial exchange of each session is
@@ -374,11 +271,11 @@ pub async fn settle(hosts: &[&Host]) {
                 settled = false;
                 break;
             };
-            let peers = host
-                .bridge_client
-                .peers()
+            let peers: proto::PeersResult = host
+                .client
+                .call(proto::SYNC_PEERS, serde_json::json!({}))
                 .await
-                .expect("the bridge answers peers");
+                .expect("the server answers sync.peers");
             let connected: HashSet<GrainId> = peers
                 .peers
                 .iter()
@@ -422,7 +319,7 @@ pub async fn enable_sync(host: &Host) {
 /// Two hosts sharing one workspace, synced, introduced and settled.
 ///
 /// Each host founds its own workgroup; [`introduce`] then gives each host a copy of the
-/// other's device record (so each bridge can reach the other's node) and the same
+/// other's device record (so each node lets the other in) and the same
 /// `sync-id` (the workspace identity both servers key on). Both then enable sync, which
 /// dials immediately. The returned pair has open live sessions; the caller can write
 /// from either side.
@@ -522,7 +419,7 @@ pub fn walk(root: &Path) -> Vec<std::path::PathBuf> {
 /// [`poll_until`] for a condition that has to be awaited.
 ///
 /// A few conditions are only reachable through an `async` call — the runtime's own
-/// [`SyncRuntime::status`], say, which awaits the bridge and the workspace table. The
+/// [`SyncRuntime::status`], say, which awaits the workspace table. The
 /// polling discipline is the same: name the condition, and let a missed one be a
 /// deadline rather than a blind sleep.
 pub async fn poll_until_async<F, Fut, T>(mut condition: F, what: &str) -> T

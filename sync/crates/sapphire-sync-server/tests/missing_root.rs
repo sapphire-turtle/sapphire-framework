@@ -39,7 +39,7 @@
 #[path = "e2e/common/mod.rs"]
 mod common;
 
-use sapphire_sync_core::framework::bridge::LoopbackNetwork;
+use sapphire_framework_net::peer::LoopbackNetwork;
 
 /// A renamed-away root stops the workspace syncing, and the peer is untouched.
 ///

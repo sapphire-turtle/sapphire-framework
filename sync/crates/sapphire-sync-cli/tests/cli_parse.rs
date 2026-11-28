@@ -67,14 +67,8 @@ fn the_workspace_subcommands_parse() {
         vec!["workspace", "init", "--sync"],
         vec!["workspace", "select", "notes"],
         vec!["workspace", "show"],
-        vec![
-            "workspace",
-            "init",
-            "--sync",
-            "--remote-workspace",
-            "notes",
-            "/srv/notes",
-        ],
+        vec!["workspace", "join", "TICKET", "/srv/notes"],
+        vec!["workspace", "join", "TICKET", "--as", "phone"],
     ] {
         let cli = parse(&args);
         match cli.app {
@@ -101,15 +95,12 @@ fn the_api_key_commands_parse() {
     }
 }
 
-/// Workgroups, devices and the embedding settings are `sapphire-bridge`'s
-/// since sapphire-framework 0.24; the app no longer re-exports them.
+/// Workgroups and the embedding settings are `sapphire-bridge`'s since
+/// sapphire-framework 0.24; the app no longer re-exports them. (`device` is the
+/// app's again: its workspace's ledger, #442.)
 #[test]
 fn the_bridges_verbs_are_not_the_apps() {
-    for args in [
-        ["workgroup", "list"],
-        ["device", "list"],
-        ["embedding", "show"],
-    ] {
+    for args in [["workgroup", "list"], ["embedding", "show"]] {
         assert!(
             Cli::try_parse_from(std::iter::once("sapphire-sync").chain(args)).is_err(),
             "{args:?} must not parse: it is sapphire-bridge's"

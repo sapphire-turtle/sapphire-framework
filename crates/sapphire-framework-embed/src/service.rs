@@ -186,7 +186,7 @@ fn local_loader(settings: LocalModel, qtype: QType, cache_dir: PathBuf) -> Loade
 fn local_loader(_settings: LocalModel, _qtype: QType, _cache_dir: PathBuf) -> Loader {
     Box::new(|| {
         Err(Error::Load(
-            "this bridge was built without the `local` embedding feature".into(),
+            "this application was built without the `local` embedding feature".into(),
         ))
     })
 }

@@ -1,16 +1,15 @@
-//! Builds the bridge's embedding service from the resolved settings, through the
-//! [`sapphire_framework_bridge::EmbedProvider`] hook.
+//! Builds an app server's embedding service from the resolved settings, through the
+//! [`sapphire_framework_server::EmbedProvider`] hook.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use corundum_framework_platform::dirs;
-
 use crate::EmbedService;
 use sapphire_bridge_api::EmbedModelInfo;
-use sapphire_framework_bridge::{BridgeDir, EmbedConfig, EmbedFactory, EmbedProvider};
+use sapphire_framework_server::{EmbedConfig, EmbedFactory, EmbedProvider};
+use sapphire_framework_workspace::AppContext;
 
-/// Adapts the embedding service to the bridge's hook.
+/// Adapts the embedding service to the server's hook.
 pub struct ServiceProvider(EmbedService);
 
 #[async_trait::async_trait]
@@ -41,16 +40,35 @@ impl EmbedProvider for ServiceProvider {
 }
 
 /// Where the local model's files are cached unless this device's settings say otherwise.
-fn model_cache(dir: &BridgeDir) -> PathBuf {
-    dirs::cache_dir()
-        .map(|d| d.join("sapphire-bridge").join("models"))
-        .unwrap_or_else(|| dir.root.join("models"))
+///
+/// A phone's app has a cache of its own. Elsewhere it is Hugging Face's, so the model is on
+/// disk once for every app, and for the user's other tools.
+fn model_cache(ctx: &AppContext) -> PathBuf {
+    let own = || ctx.cache_dir().join("models");
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return own();
+    }
+    hub_cache(|name| std::env::var_os(name), std::env::home_dir()).unwrap_or_else(own)
 }
 
-/// The factory the binary passes to the bridge: one service per configuration. The bridge
-/// calls it again whenever the settings resolve to something else.
+/// Hugging Face's cache: `HF_HUB_CACHE`, else `HF_HOME/hub`, else
+/// `~/.cache/huggingface/hub`.
+fn hub_cache(
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let var = |name| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    var("HF_HUB_CACHE")
+        .or_else(|| var("HF_HOME").map(|d| d.join("hub")))
+        .or_else(|| home.map(|d| d.join(".cache").join("huggingface").join("hub")))
+}
+
+/// The factory an application passes to
+/// [`AppServer::embed_factory`](sapphire_framework_server::AppServer::embed_factory): one
+/// service per configuration. The server calls it again whenever the settings resolve to
+/// something else.
 pub fn factory() -> EmbedFactory {
-    Arc::new(|config, dir| {
+    Arc::new(|config, ctx| {
         let service = match config {
             EmbedConfig::Local {
                 model,
@@ -59,7 +77,7 @@ pub fn factory() -> EmbedFactory {
             } => EmbedService::local(
                 model,
                 *qtype,
-                cache_dir.clone().unwrap_or_else(|| model_cache(dir)),
+                cache_dir.clone().unwrap_or_else(|| model_cache(ctx)),
             ),
             EmbedConfig::Remote { model, key } => EmbedService::remote(model, key.clone()),
         };
@@ -74,9 +92,8 @@ mod tests {
     use super::*;
 
     fn build(config: &EmbedConfig) -> Arc<dyn EmbedProvider> {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = BridgeDir::at(tmp.path().to_path_buf()).unwrap();
-        factory()(config, &dir).expect("a provider")
+        static CTX: AppContext = AppContext::new("embed-factory-test");
+        factory()(config, &CTX).expect("a provider")
     }
 
     #[test]
@@ -102,9 +119,28 @@ mod tests {
                 ..LocalModel::default()
             },
             qtype: QType::default(),
-            cache_dir: None,
+            cache_dir: Some("/nowhere".into()),
         });
         assert_eq!(p.info().unwrap().dimension, 512);
         assert!(!p.loaded());
+    }
+
+    #[test]
+    fn the_model_is_cached_where_hugging_face_caches() {
+        let home = || Some(PathBuf::from("/home/u"));
+        let none = |_: &str| None;
+        assert_eq!(
+            hub_cache(none, home()),
+            Some(PathBuf::from("/home/u/.cache/huggingface/hub"))
+        );
+        let hf_home = |n: &str| (n == "HF_HOME").then(|| "/hf".into());
+        assert_eq!(hub_cache(hf_home, home()), Some(PathBuf::from("/hf/hub")));
+        let both = |n: &str| match n {
+            "HF_HOME" => Some("/hf".into()),
+            "HF_HUB_CACHE" => Some("/cache".into()),
+            _ => None,
+        };
+        assert_eq!(hub_cache(both, home()), Some(PathBuf::from("/cache")));
+        assert_eq!(hub_cache(none, None), None);
     }
 }

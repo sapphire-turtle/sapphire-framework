@@ -11,7 +11,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::broadcast;
 
 use sapphire_backend::{BackendEvent, LocalBackend, WorkspaceBackend};
-use sapphire_workspace::{AppContext, Workspace, WorkspaceState};
+use sapphire_workspace::{AppContext, EmbedSource, Workspace, WorkspaceState};
 
 use crate::error::{Error, Result};
 
@@ -33,6 +33,8 @@ pub struct WorkspaceHost {
     /// [`WorkspaceState::open`]s of one workspace fail with `Database already open`. Held
     /// across the blocking open so the loser waits instead of failing.
     opening: AsyncMutex<()>,
+    /// What embeds the workspaces this host opens.
+    embed_source: std::sync::OnceLock<EmbedSource>,
     /// Every event of whichever workspace is open, so a subscription outlives a switch.
     events: broadcast::Sender<(PathBuf, BackendEvent)>,
 }
@@ -53,8 +55,14 @@ impl WorkspaceHost {
             ctx,
             open: Mutex::new(None),
             opening: AsyncMutex::new(()),
+            embed_source: std::sync::OnceLock::new(),
             events: broadcast::channel(EVENT_CAPACITY).0,
         }
+    }
+
+    /// Embed every workspace opened from now on with `source`. Set once, before any opens.
+    pub(crate) fn set_embed_source(&self, source: EmbedSource) {
+        let _ = self.embed_source.set(source);
     }
 
     /// The current workspace's root, if there is one.
@@ -172,9 +180,14 @@ impl WorkspaceHost {
     async fn open_state(&self, root: &Path) -> Result<Arc<LocalBackend>> {
         let ctx = self.ctx;
         let for_task = root.to_owned();
+        let source = self.embed_source.get().cloned();
         let state = tokio::task::spawn_blocking(move || -> Result<WorkspaceState> {
             let workspace = Workspace::from_root(ctx, &for_task)?;
-            Ok(WorkspaceState::open(workspace)?)
+            let state = WorkspaceState::open(workspace)?;
+            if let Some(source) = source {
+                state.set_embed_source(source);
+            }
+            Ok(state)
         })
         .await
         .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))??;

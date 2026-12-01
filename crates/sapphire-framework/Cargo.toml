@@ -27,9 +27,9 @@ server = ["dep:sapphire-framework-server", "backend"]
 p2p = ["server", "sapphire-framework-server/p2p"]
 registry = ["dep:sapphire-framework-registry"]
 bridge = ["dep:sapphire-framework-bridge"]
-# The bridge's embedding component (local Qwen3-VL via candle, or REST). For apps that embed
-# the bridge in-process (mobile). Heavy, so not in `native`.
-bridge-embed = ["bridge", "dep:sapphire-framework-bridge-embed"]
+# The embedder of an app that searches by meaning (local Qwen3-VL via candle, or REST):
+# `AppServer::embed_factory(embed::factory::factory())`. Heavy, so not in `native`.
+embed = ["server", "dep:sapphire-framework-embed"]
 backend = ["dep:sapphire-framework-backend", "workspace"]
 gui = ["dep:sapphire-framework-gui", "backend"]
 # `gui::app::run`: a desktop app's window on eframe + wgpu, started the same way for every app.
@@ -76,7 +76,7 @@ sapphire-framework-ipc = { version = "0.29.2", path = "../sapphire-framework-ipc
 sapphire-framework-server = { version = "0.29.2", path = "../sapphire-framework-server", optional = true }
 sapphire-framework-registry = { version = "0.29.2", path = "../sapphire-framework-registry", optional = true }
 sapphire-framework-bridge = { version = "0.29.2", path = "../sapphire-framework-bridge", optional = true }
-sapphire-framework-bridge-embed = { version = "0.29.2", path = "../sapphire-framework-bridge-embed", optional = true }
+sapphire-framework-embed = { version = "0.29.2", path = "../sapphire-framework-embed", features = ["factory"], optional = true }
 sapphire-framework-backend = { version = "0.29.2", path = "../sapphire-framework-backend", optional = true, default-features = false }
 sapphire-framework-gui = { version = "0.29.2", path = "../sapphire-framework-gui", optional = true }
 sapphire-framework-keys = { version = "0.29.2", path = "../sapphire-framework-keys", optional = true }

@@ -737,7 +737,7 @@ async fn a_write_of_app_keys_works_without_a_bridge() {
     );
     let state = load(&client).await;
     assert!(
-        !state.schema.iter().any(|d| d.key == "net.discovery"),
+        !state.schema.iter().any(|d| d.key == "gui.theme.contrast"),
         "the bridge's keys are missing"
     );
     assert_eq!(
@@ -769,7 +769,7 @@ async fn a_write_with_a_bridge_key_fails_without_a_bridge() {
         scope: Scope::Device,
         set: vec![
             set("http.listen", Value::String("127.0.0.1:1".into())),
-            set("net.discovery", Value::Bool(false)),
+            set("gui.theme.contrast", Value::String("high".into())),
         ],
         unset: Vec::new(),
     });

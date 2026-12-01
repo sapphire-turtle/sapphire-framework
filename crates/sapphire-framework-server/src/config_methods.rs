@@ -108,10 +108,12 @@ enum Batch {
 }
 
 impl Batch {
-    /// This server's part and the bridge's: a key this server's registry knows, or a prefix
-    /// of keys it knows, is its own; anything else is the bridge's.
+    /// This server's part and the bridge's: a key this server's registry knows, a prefix
+    /// of keys it knows, or any key under `net` or `embed` (#442) is its own; anything else
+    /// is the bridge's.
     fn split(self, reg: &Registry) -> (Batch, Batch) {
-        let own = |key: &str| reg.def(key).is_ok() || !reg.under(key).is_empty();
+        let own =
+            |key: &str| reg.def(key).is_ok() || !reg.under(key).is_empty() || is_node_key(key);
         match self {
             Batch::Set(entries) => {
                 let (mine, theirs) = entries.into_iter().partition(|e| own(&e.key));
@@ -181,7 +183,7 @@ impl Config {
             .ask(|bridge| async move { bridge.config_schema().await })
             .await?
         {
-            settings.extend(theirs.settings);
+            settings.extend(theirs.settings.into_iter().filter(|d| !is_node_key(&d.key)));
         }
         Ok(ConfigSchemaResult { settings })
     }
@@ -198,7 +200,7 @@ impl Config {
                 .ask(|bridge| async move { bridge.config_list(scope).await })
                 .await?
         {
-            entries.extend(theirs.entries);
+            entries.extend(theirs.entries.into_iter().filter(|e| !is_node_key(&e.key)));
         }
         Ok(ConfigListResult { entries })
     }
@@ -207,7 +209,7 @@ impl Config {
     /// otherwise.
     async fn get(&self, key: &str) -> Result<Entry, RpcError> {
         let reg = self.settings.registry();
-        if reg.def(key).is_ok() {
+        if reg.def(key).is_ok() || is_node_key(key) {
             // Through `list`, which alone marks a pending restart.
             let entry = sapphire_framework_settings::get(reg, key).map_err(failed)?;
             return Ok(self
@@ -300,7 +302,7 @@ impl Config {
                         theirs
                             .entries
                             .into_iter()
-                            .filter(|e| e.pending_restart)
+                            .filter(|e| e.pending_restart && !is_node_key(&e.key))
                             .map(|e| e.key),
                     );
                 }
@@ -337,6 +339,13 @@ impl Config {
             Err(_) => Ok(None),
         }
     }
+}
+
+/// Whether `key` is under `net` or `embed`: this server's since the endpoint and the
+/// embedder left the bridge (#442), whatever an older bridge still lists there.
+fn is_node_key(key: &str) -> bool {
+    let top = key.split('.').next().unwrap_or(key);
+    settings::NODE_NAMES.contains(&top)
 }
 
 /// Why a batch with `theirs`, the keys this server does not know, fails with no bridge

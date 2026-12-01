@@ -173,8 +173,6 @@ pub struct SyncRuntime {
     embed_running: Mutex<std::collections::HashSet<PathBuf>>,
     /// The primary device's backfill pacing (#188).
     backfill: std::sync::Mutex<BackfillTiming>,
-    /// The bridge an embedding pass asks for its model; `None` is the host's standard one.
-    bridge_endpoint: Option<sapphire_ipc::Endpoint>,
     /// The live session table of every synced workspace, keyed by canonical root.
     ///
     /// One table per workspace rather than one for the runtime: a session is about one
@@ -209,7 +207,6 @@ impl SyncRuntime {
             embedding: Mutex::new(()),
             embed_running: Mutex::new(std::collections::HashSet::new()),
             backfill: std::sync::Mutex::new(BackfillTiming::default()),
-            bridge_endpoint: None,
             live: Mutex::new(HashMap::new()),
             open_timeout: OPEN_TIMEOUT,
             first_dials: std::sync::Mutex::new(tokio::task::JoinSet::new()),
@@ -234,17 +231,6 @@ impl SyncRuntime {
     /// for tests, which cannot wait that long for a peer that never answers.
     pub fn with_open_timeout(mut self, timeout: std::time::Duration) -> SyncRuntime {
         self.open_timeout = timeout;
-        self
-    }
-
-    /// Tell the runtime which app server owns these workspaces' caches.
-    ///
-    /// Called by [`AppServer::sync`](crate::AppServer::sync). First writer wins: a runtime
-    /// belongs to the server that wired it.
-    /// Embed through the bridge at `endpoint` rather than the host's standard one: for a
-    /// fixture running several hosts in one process.
-    pub fn with_bridge_endpoint(mut self, endpoint: sapphire_ipc::Endpoint) -> SyncRuntime {
-        self.bridge_endpoint = Some(endpoint);
         self
     }
 
@@ -712,10 +698,7 @@ impl SyncRuntime {
             }
         };
         let state = Arc::clone(backend.state());
-        if let Err(err) = state
-            .refresh_embedder_at(self.bridge_endpoint.clone())
-            .await
-        {
+        if let Err(err) = state.refresh_embedder().await {
             tracing::warn!(root = %key.display(), "embedding pass: {err}");
             return;
         }

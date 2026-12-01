@@ -35,17 +35,17 @@ impl LazyIroh {
         }
     }
 
-    /// Bind the endpoint, once; later calls find it bound.
-    pub(crate) async fn bind(&self) -> Result<()> {
+    /// Bind the endpoint with this device's `[net]` and what the workspace announces, once;
+    /// later calls find it bound.
+    pub(crate) async fn bind(&self, net: &NetConfig, announced: Option<&NetConfig>) -> Result<()> {
         self.bound
             .get_or_try_init(|| async {
                 if let Some(dir) = self.key.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
                 let protocols = Protocols::new(self.prefix)?;
-                let net = NetConfig::default();
-                let relays = relay::merge_relays(&net, None)?;
-                let transport = IrohTransport::new(&self.key, &protocols, &net, &relays).await?;
+                let relays = relay::merge_relays(net, announced)?;
+                let transport = IrohTransport::new(&self.key, &protocols, net, &relays).await?;
                 tracing::info!(node_id = %transport.node_id(), "bound the sync endpoint");
                 Ok::<_, Error>(transport)
             })

@@ -89,17 +89,17 @@ arrow の更新がこちらの都合では進められない状態だった。`l
     ベクトルはファイルのバイト列から作る（埋め込み器が画像に対応する場合だけ）。
   - **VectorStore を別 trait に切らず redb に統合**（redb の vectors 表は同期対象外。同期するのは
     `.<app>/embedded/` のベクターファイルで、`embed_pending` は `VectorSource` を通じてそれを先に読む）。
-- **埋め込み器は bridge から来る**。この crate が持つのは `Embedder` trait だけで、実装（ローカル推論・
-  OpenAI 互換 REST）は bridge の埋め込みコンポーネント（`sapphire-framework-bridge-embed`）にある。
+- **埋め込み器はアプリサーバから来る**（#442）。この crate が持つのは `Embedder` trait だけで、実装（ローカル推論・
+  OpenAI 互換 REST）は `sapphire-framework-embed` にある。
   `configure_vectors(model, dim)` は「このストアは `model` の `dim` 次元ベクトルを持つ」と宣言する:
   `meta` の `embedding_model` / `embedding_dim` に記録し、model か dim が変われば既存ベクトルを全部
   捨てて全ドキュメントを pending に戻す（冪等）。#195 の「次元を変えて開き直す」旧挙動を置き換える。
 - **`RetrieveConfig`** は `db` と `hybrid` だけを残す（`embedding`、`EmbeddingConfig`、`build_embedder` は
-  撤去。アプリは埋め込みを設定しない — `WorkspaceState::load_embedder()` が bridge に聞き、返ってきた
+  撤去。アプリは埋め込みを設定しない — `WorkspaceState::load_embedder()` がサーバの渡した `EmbedSource` に聞き、返ってきた
   model / dimension で `configure_vectors` する。アプリは `VectorDb` の種別だけを
   `WorkspaceState::set_vector_db(RetrieveConfig.db)` で渡す）。
 - **feature**: `redb-store`（既定）。`fastembed-embed` / `sqlite-store` / `lancedb-store` は削除済み
-  （埋め込みの実装は bridge 側の `sapphire-framework-bridge-embed` に移った）。
+  （埋め込みの実装は `sapphire-framework-embed` にある）。
   `VectorDb` config enum は `None` / `Redb`（既定のブルートフォース）。
 
 ストア分離の共有ヘルパー（`vec_serialize` / `vec_deserialize` / `l2_distance`）は
@@ -126,7 +126,7 @@ Cargo workspace（モノレポ）。削除済みの crate も削除線で残す 
 | `sapphire-framework-bridge-client` | bridge 制御プレーンの型付きクライアント `BridgeClient` とデータプレーンの `handshake_data`（ipc 上）。framework と同じバージョンで動く |
 | `sapphire-framework-net` | ピア層（#442 で bridge から切り出し）: `PeerTransport` とその iroh 実装（feature `iroh`）・ループバック（`test-util`）、ペアリング（`pair/1`）と招待チケット、Hello（`hello/1`）とリンクの管理、代表デバイスの選出、可用性の段階、リレー設定のマージ。エンドポイントの持ち主（今は bridge、のちにアプリサーバー）が台帳を持ちループを回す |
 | `sapphire-framework-bridge` | ホスト常駐デーモン本体（デバイス同一性・workgroup 認可・交換台。ピア層は `sapphire-framework-net` を使う）。埋め込みは `EmbedProvider` フック越しに受け取り、この crate 自体は埋め込みコンポーネントに依存しない |
-| `sapphire-framework-bridge-embed` | bridge の埋め込みコンポーネント（ローカル Qwen3-VL-Embedding-2B を candle で — テキストと画像、重みは読み込み時に量子化 — または OpenAI 互換 REST）。ファサード feature は `bridge-embed`（既定ではなく `native` にも入らない — candle が重いため）。**bridge をプロセス内に持つモバイルアプリがあるため framework crate に残す** |
+| `sapphire-framework-embed` | アプリサーバの埋め込みの実装（ローカル Qwen3-VL-Embedding-2B を candle で — テキストと画像、重みは読み込み時に量子化 — または OpenAI 互換 REST）。feature `factory` がサーバのフック（`AppServer::embed_factory`）の実装。ファサード feature は `embed`（既定ではなく `native` にも入らない — candle が重いため。検索に使うアプリが選ぶ） |
 | `bridge/headless`（`sapphire-bridge-headless`、コマンド `sapphire-bridge`） | 上記のバイナリと CLI（`serve` / `status` / `log` / `service` / `workspace` / `workgroup` / `device` / `embedding`）。サーバー向けで、ウィンドウを持たない |
 | `bridge/desktop`（`sapphire-bridge-desktop`、crates.io には出さない） | 引数なしで Sapphire Bridge のウィンドウを開く（`--page <status\|workgroup\|devices\|embedding\|appearance\|logs\|about>`）。サブコマンドを付けると `sapphire-bridge` と同じコードを動かす（サービスは `sapphire-bridge-desktop serve` を登録できる）。feature `package` で cargo-packager のパッケージ「Sapphire Bridge」になる（#403。Windows のインストール先は `%LOCALAPPDATA%\Sapphire Bridge` で、データディレクトリ `sapphire-bridge` とは別。`release-bridge.yml` が sapphire-turtle/.github の `release-packager.yml` でリリースごとに各 OS のインストーラと更新フィード `sapphire-bridge-latest.json` を作り、org の minisign 鍵で署名する）: `PATH` に `sapphire-bridge` を置き（Windows は GUI サブシステムの本体とコンソール用シム `sapphire-bridge-console`）、初回起動でサービス登録を尋ね（corundum の `first_run` / `ServicePage`）、本リポジトリの最新リリースから自己更新する（`corundum-framework-package::Updater`、About の `UpdatesPanel`、`update` サブコマンド） |
 | `sapphire-framework-registry` | デバイス台帳（`<dir>/<grain-id>.toml` を 1 デバイス 1 ファイル。`node_id` を保持。users は撤去） |
@@ -252,7 +252,8 @@ redb のキャッシュは排他ロックで 1 プロセスしか開けない。
 | レプリカストア（`sync.redb`） | 同じ |
 | アプリのエンドポイント（`<data dir>/node.key`）・招待・ペアリング・Hello | 同じ（#442） |
 | デバイス台帳（`{root}/.{app}/devices/`、ワークスペースと同期） | 同じ（#442） |
-| 埋め込みモデル・中継される bridge 系ページ | bridge（#442 の手順 3・4 まで） |
+| 埋め込みモデル | 同じ（#442） |
+| 中継される bridge 系ページ・外観（`gui.*`）の設定 | bridge（#442 の手順 4 まで） |
 
 つまり各アプリの **サーバ** がワークスペースを所有する。CLI・stdio MCP・desktop は
 `sapphire-framework-ipc` 経由でサーバに接続する（UDS / named pipe / プロセス内キャリア上の
@@ -337,7 +338,8 @@ ipc にも framework の他の crate にも依存しない（0.x の framework c
 `<prefix>/pair/1`・`<prefix>/hello/1`・`<prefix>/ws/2`。どれも接続を共有するストリームで、
 接頭辞の違うアプリ同士はつながらない。エンドポイントは `run` が配信を始めるときに bind し
 （`p2p::LazyIroh`）、ランタイム自体は `p2p()` の時点で出来ているので `run` 前から状態を読める（#250）。
-`[net]` は手順 3 で設定が移るまで既定値。
+`[net]` はデバイスの `config.toml` とワークスペースの `.{app}/config.toml` を合わせて使う
+（リレーは両方の和、公開リレーは両方が off のときだけ off。再起動で反映）。
 
 `sync::Node`（`sapphire-framework-server::sync::node`）が持つもの:
 
@@ -362,10 +364,30 @@ bridge からの移行は `device import-workgroup` を 1 台で一度だけ（�
 写し、自分以外の node id を消し、bridge の routes.toml からこのアプリの行を消す）、ほかのデバイスは
 `workspace join <ticket> --as <name>`。設計は `superpowers/specs/2026-11-26-remove-bridge-design.md`。
 
+### 埋め込みはアプリサーバの中（#442）
+
+埋め込むアプリは `AppServer::embed_factory(embed::factory::factory())` を渡す（ファサード feature
+`embed`）。渡さないアプリは `embed.info` に `enabled: false` を返し、FTS のみで検索する。フックの trait
+（`EmbedProvider`）は `sapphire-framework-workspace` にあり、サーバが re-export する。サーバは開いた
+ワークスペースに `EmbedSource` を渡し、`WorkspaceState` は必要なたびに今のプロバイダを聞く。
+
+- **設定** — モデル（`embed.local.*` と `embed.remote.*` の枠）はワークスペース（同期される
+  `.{app}/config.toml`）、on/off・`embed.local.qtype`・`embed.cache_dir` はデバイス、
+  `embed.remote.key` は秘密（`<config dir>/secrets/`）。リモートが on ならリモート、でなければローカル
+  （未設定は自動: ローカルは AVX2 が無ければ off）。設定が変わると（`config.*`・ワークスペースの切り替え・
+  同期で届いたモデル）プロバイダを作り直し、新しいモデルで埋め込み直す。
+- **ローカルモデルの置き場** — `embed.cache_dir`、なければ Hugging Face のキャッシュ（`HF_HUB_CACHE`、
+  `HF_HOME/hub`、`~/.cache/huggingface/hub`）でアプリ間で共有する。スマホではアプリ自身のキャッシュ。
+- **メモリ** — モデルはアプリごとに最初の要求で読み込み、10 分間要求が無ければ捨てる。
+
+`net.*` と `embed.*` はアプリサーバの設定で、`config.*` は bridge の同名キーを見せない。`gui.*` は
+手順 4 まで bridge のもの。
+
 ### bridge はホスト常駐の交換台（`bridge/headless`、`bridge/desktop`）
 
 > **#442 で縮小中。** アプリの同期（下の 1・2・3・5）はもうアプリサーバ自身が行う（前節）。
-> bridge に残るのは埋め込み（4）と、それを含む中継ページで、手順 3・4 で移ったあと bridge は消える。
+> 埋め込み（4）もアプリサーバに移り（前節）、bridge のバイナリはもう埋め込まない。bridge に残るのは
+> 中継ページと `gui.*` の設定で、手順 4 で移ったあと bridge は消える。
 > 以下は bridge 自身（とその workgroup）の記述として残す。
 
 1 ユーザー 1 プロセスの独立バイナリ。`<データルート>/sapphire-bridge/`（`SAPPHIRE_BRIDGE_DIR`）に
@@ -386,7 +408,7 @@ bridge からの移行は `device import-workgroup` を 1 台で一度だけ（�
    spawn 機構自体の再設計は Phase 2 の後続 issue で扱う。
 4. **埋め込み** — ホストに 1 つだけモデルを持つ。制御面の `embed.info` / `embed.embed`（画像は
    `embed.embed_images`、ローカルのモデルだけ）で bridge の埋め込みコンポーネント
-   （`sapphire-framework-bridge-embed`、Qwen3-VL-Embedding-2B を CPU で、または OpenAI 互換 REST）が
+   （`sapphire-framework-embed`、Qwen3-VL-Embedding-2B を CPU で、または OpenAI 互換 REST）が
    ベクトルを作る。設定は持ち主（スコープ）ごとに 1 つの `config.toml`（#186, #314）:
    デバイスごと（同期しない）は `<bridge dir>/config.toml`、workgroup 共通（同期する）は
    `<workgroup root>/config.toml`。どちらも `[net]` と `[embed]` を持ち、キーは TOML のパスそのもの
@@ -622,8 +644,7 @@ IPC ソケットは `<データルート>/sapphire-bridge/run/`（`SAPPHIRE_RUNT
 1. 同期→非同期の波及は Backend trait のみ async 化で封じる（`ops::update_entry(&Connection,...)` の `&Connection` を trait から外す破壊的変更）。
 2. egui native の async: `?Send` により `dyn` は跨スレッド不可 → 具象型保持 + `runtime.spawn`。
 3. 非互換 crate（git2・sqlx-postgres・tantivy/redb・iroh）は native 専用バイナリで隔離。candle は
-   bridge の埋め込みコンポーネント（`sapphire-framework-bridge-embed`、ファサード feature `bridge-embed`）に
-   隔離した（モデルは fastembed から移植し、ONNX Runtime には依存しない）。
+   `sapphire-framework-embed`（ファサード feature `embed`）に隔離した（モデルは fastembed から移植し、ONNX Runtime には依存しない）。
    プラットフォーム差（UDS / named pipe / チャネル、systemd / LaunchAgent / タスクスケジューラ）
    は各層が吸収する。
 4. tantivy trigram FTS の挙動同等性（BM25・prefix フィルタ・短いクエリ<3文字は無マッチ＝FTS5同等）。

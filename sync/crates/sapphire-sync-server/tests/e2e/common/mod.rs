@@ -156,7 +156,6 @@ pub async fn start_host(net: &LoopbackNetwork, node_id: &str, device_name: &str)
         discovery: false,
         relays: Vec::new(),
         use_default_relays: false,
-        ..NetConfig::default()
     })
     .control_endpoint(control.clone())
     .data_endpoint(data);

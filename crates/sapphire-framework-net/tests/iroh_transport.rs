@@ -1,23 +1,26 @@
 //! Two iroh endpoints in one process, on localhost, with no relay and no discovery.
 //!
 //! These are the tests that say the real transport works: the loopback tests in `peer.rs`
-//! prove the switchboard, not the network. Everything here stays offline — the endpoints are
+//! prove the protocols, not the network. Everything here stays offline — the endpoints are
 //! built from an offline [`NetConfig`], so a machine with no route to a relay still runs them.
 
-#![cfg(feature = "node")]
+#![cfg(feature = "iroh")]
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use grain_id::GrainId;
-use sapphire_framework_bridge::{Inbound, IrohTransport, NetConfig, PeerTransport, relays};
+use sapphire_framework_net::iroh::IrohTransport;
+use sapphire_framework_net::net::NetConfig;
+use sapphire_framework_net::peer::{Inbound, PeerTransport};
+use sapphire_framework_net::relay::merge_relays;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// `Result::unwrap_err` wants the success type to be `Debug`, and a peer stream is not: it is
 /// an arbitrary reader and writer. Unwrapping by hand keeps `PeerStream` free of a `Debug`
 /// bound no transport should have to satisfy.
 #[track_caller]
-fn expect_err<T>(result: sapphire_framework_bridge::Result<T>) -> sapphire_framework_bridge::Error {
+fn expect_err<T>(result: sapphire_framework_net::Result<T>) -> sapphire_framework_net::Error {
     match result {
         Ok(_) => panic!("expected an error"),
         Err(err) => err,
@@ -31,13 +34,12 @@ fn offline() -> NetConfig {
         discovery: false,
         relays: vec![],
         use_default_relays: false,
-        ..NetConfig::default()
     }
 }
 
 /// The transport for `net`, with its relay set already resolved the way the bridge does.
 async fn transport(tmp: &tempfile::TempDir, name: &str, net: &NetConfig) -> IrohTransport {
-    let config = relays(net, None).unwrap();
+    let config = merge_relays(net, None).unwrap();
     IrohTransport::new(&tmp.path().join(name), net, &config)
         .await
         .unwrap()

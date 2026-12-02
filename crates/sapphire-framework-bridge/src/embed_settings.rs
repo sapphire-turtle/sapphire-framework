@@ -794,10 +794,6 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("[embed.local]"), "{text}");
-        assert!(
-            !crate::net::NetConfig::load(&dir.config_toml())
-                .unwrap()
-                .discovery
-        );
+        assert!(!crate::net::load(&dir.config_toml()).unwrap().discovery);
     }
 }

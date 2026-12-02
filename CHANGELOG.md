@@ -8,6 +8,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Breaking
+
+- The bridge's embedded relay is gone (#316): the `embedded-relay` feature of `sapphire-framework-bridge` and `sapphire-bridge-headless`, `EmbeddedRelay`, `EmbeddedRelayConfig`, `TlsConfig` and `NetConfig::embedded_relay`. It was read but never started. A host that wants its own relay runs iroh's `iroh-relay`; a `[net.embedded_relay]` table left in `config.toml` is ignored.
+- `sapphire-framework-bridge`: `NetConfig::load` is `net::load`, and `IrohTransport::new_with_relays` is `iroh::bind_for_workgroup`. The other names the crate re-exports from its peer layer stay where they were.
+
+### Added
+
+- `sapphire-framework-net`, the peer layer lifted out of the bridge (#442, step 1): the transport (`PeerTransport`, `IrohTransport` behind the `iroh` feature, the loopback behind `test-util`), pairing and invites, Hello, the primary-device election, availability tiers and the relay merge (`merge_relays`). `pairing::admit` takes the ledger and the group's id and name (`Group`) rather than a workgroup. No wire format changes.
+
 ## [0.29.1] - 2026-11-20
 
 The API crates' wire versions are unchanged (`sapphire-framework-bridge-api` 4.0.0, `sapphire-framework-server-api` 7.0.0, `sapphire-sync-api` 1.0.2).

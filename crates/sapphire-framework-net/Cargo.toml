@@ -1,0 +1,40 @@
+[package]
+name = "sapphire-framework-net"
+version.workspace = true
+edition.workspace = true
+description = "Peer layer of sapphire-framework: iroh transport, pairing, Hello and the primary-device election"
+license.workspace = true
+repository.workspace = true
+keywords = ["p2p", "iroh", "pairing", "local-first"]
+categories = ["network-programming"]
+
+[features]
+default = []
+# The real peer transport. Off by default so a build that only needs the protocols, or a
+# test, does not compile iroh.
+iroh = ["dep:iroh"]
+# Loopback transport for tests.
+test-util = []
+
+[dependencies]
+sapphire-registry = { package = "sapphire-framework-registry", version = "0.29.2", path = "../sapphire-framework-registry" }
+sapphire-framework-session = { version = "0.29.2", path = "../sapphire-framework-session" }
+async-trait.workspace = true
+data-encoding = "2"
+getrandom.workspace = true
+grain-id.workspace = true
+iroh = { version = "1.2", optional = true }
+jiff.workspace = true
+postcard = { version = "1", features = ["use-std"] }
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+url = "2"
+
+[dev-dependencies]
+sapphire-framework-net = { path = ".", features = ["test-util"] }
+tempfile = "3"

@@ -10,10 +10,6 @@ categories = ["command-line-utilities"]
 
 [features]
 default = []
-# Run a relay for this host's workgroup from inside the bridge. Off by default, like the
-# bridge's own feature: a relay needs a publicly reachable address and a certificate.
-embedded-relay = ["sapphire-bridge/embedded-relay"]
-
 # The command keeps its name: `sapphire-bridge`, as the release files and install scripts
 # have it.
 [[bin]]

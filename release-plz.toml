@@ -115,6 +115,10 @@ name = "sapphire-framework-keys"
 version_group = "framework"
 
 [[package]]
+name = "sapphire-framework-net"
+version_group = "framework"
+
+[[package]]
 name = "sapphire-framework-bridge"
 version_group = "framework"
 

@@ -24,12 +24,10 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 sapphire-sync-core = { version = "0.29.2", path = "../crates/sapphire-sync-core" }
 sapphire-sync-api = { version = "1.0.2", path = "../crates/sapphire-sync-api" }
-# The serve tests run a real server in-process with the server crate's
-# `StubBridge` (the in-process bridge stand-in over a `Connection::pair`) from
-# its `test-util` feature, and `probe` the endpoint while it starts, then run
-# this binary against it.
-# Test-only: the server crate's `StubBridge` rides behind `test-util`, which the
-# facade does not expose, so tests reach the crate directly.
+# The serve tests run a real server in-process, syncing with the server crate's
+# `lone_runtime` (a loopback network of one) from its `test-util` feature, which the
+# facade does not expose, and `probe` the endpoint while it starts, then run this binary
+# against it.
 sapphire-framework-server = { version = "0.29.2", path = "../../crates/sapphire-framework-server", default-features = false, features = ["test-util"] }
 # Test-only: `probe` (is anything listening?) while a server starts, and the direct
 # client handshake (`ClientInfo`, `connect_or_absent`) the sync tests use to ride the

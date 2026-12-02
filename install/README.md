@@ -6,8 +6,8 @@ These scripts install the headless edition of
 [`sapphire-bridge`](../bridge/headless/README.md) and [`sapphire-sync`](../sync/README.md)
 (the CLI and the server in one binary) from this repository's GitHub releases. They are meant
 for servers and other headless machines. Each sapphire application has scripts like these in
-its own repository (`https://github.com/sapphire-turtle/sapphire-<app>/tree/main/install`);
-they do not install the bridge, so a host that syncs installs it from here.
+its own repository (`https://github.com/sapphire-turtle/sapphire-<app>/tree/main/install`).
+The apps sync on their own since #442: no bridge is needed beside them.
 
 The desktop apps are not installed by these scripts. Each ships as an installer on its
 releases, which carries the CLI as well and keeps both up to date.

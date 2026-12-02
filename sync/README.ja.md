@@ -31,23 +31,21 @@ sapphire-sync は [sapphire-framework](https://github.com/sapphire-turtle/sapphi
 Windows は `sapphire-sync-desktop_<version>_x64-setup.exe`、macOS は `sapphire-sync-desktop_<version>_aarch64.dmg`、
 Linux は `sapphire-sync-desktop_<version>_x86_64.AppImage` です。PATH に `sapphire-sync` を置き、自分で最新版に更新します。
 初回の起動時に、ウィンドウを閉じている間も MCP サーバーや HTTP のクライアントが使えるよう、
-アプリサーバーをバックグラウンドで動かし続けるかを尋ねます。同期は Sapphire Bridge を通るので、
-同じリリースにある Sapphire Bridge のインストーラー
-（`sapphire-bridge-desktop-*`）も入れてください。
+アプリサーバーをバックグラウンドで動かし続けるかを尋ねます。
 
 ### ヘッドレス版：インストールスクリプト
 
 ```sh
 # Linux, macOS
-curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.sh | sh -s -- bridge sync
+curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.sh | sh -s -- sync
 ```
 
 ```powershell
 # Windows
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.ps1))) bridge sync
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.ps1))) sync
 ```
 
-`sapphire-sync` と、同期に使う `sapphire-bridge` が `~/.local/bin` へ入ります（ダウンロードごとに SHA-256 と署名を確認します）。オプションは
+`sapphire-sync` が `~/.local/bin` へ入ります（ダウンロードごとに SHA-256 と署名を確認します）。オプションは
 [インストールスクリプトの README](https://github.com/sapphire-turtle/sapphire-framework/tree/main/install)
 を参照してください。
 
@@ -60,38 +58,33 @@ cargo install sapphire-sync-headless
 ```
 
 どちらも `sapphire-sync` バイナリを入れます（0.13 から 0.14 は `sapphire-sync` という crate 名で公開していました）。
-同期に使う `sapphire-bridge` は `sapphire-bridge-headless` crate です
-（`cargo binstall sapphire-bridge-headless`。0.23 までは `sapphire-bridge` という crate 名でした）。
 
 ## クイックスタート
 
 ```console
-$ sapphire-bridge serve &            # 常時稼働のピア（sapphire-bridge アプリ）
 $ sapphire-sync workspace init --sync ~/Documents/notes
 $ sapphire-sync serve &             # このホストの同期ノード
-$ sapphire-sync workspace show      # このホストのワークスペースと、ワークグループのもの
+$ sapphire-sync device invite       # ほかのデバイスに渡すチケット
 ```
 
-ワークグループとデバイスは `sapphire-bridge` のコマンドです（`sapphire-bridge workgroup create`、
-`sapphire-bridge device invite`、`sapphire-bridge workgroup join`）。フレームワーク側リポジトリの
-README を参照してください。sapphire-framework 0.24 から、このアプリはそれらを再エクスポート
-しません。このアプリにあるフレームワークの動詞は `serve`、`status`、`service`、`update`、
-`workspace`、`api-key`、`config` です。
+もう一方のデバイスで `sapphire-sync workspace join <チケット> ~/Documents/notes` を実行すると、
+このデバイスとペアになり、ワークスペースがそちらに置かれます。`sapphire-sync device list` で
+ワークスペースのデバイスを一覧できます。このアプリにあるフレームワークの動詞は `serve`、`status`、
+`service`、`update`、`workspace`、`device`、`api-key`、`config` です。
 
 ## 部品のつながり
 
-sapphire-sync はひとつのコマンド `sapphire-sync` を、ヘッドレス版と、同じコマンドを実行できるデスクトップ版の2つの版で出します。アプリサーバー兼 CLI です。常時稼働のピアは
-`sapphire-bridge` アプリで、ホストごとに `sapphire-sync serve` をちょうどひとつ動かします。
+sapphire-sync はひとつのコマンド `sapphire-sync` を、ヘッドレス版と、同じコマンドを実行できるデスクトップ版の2つの版で出します。アプリサーバー兼 CLI です。ホストごとに `sapphire-sync serve` をちょうどひとつ動かします。
+これがこのホストの同期ノードで、自分の iroh エンドポイントと鍵（`<data dir>/node.key`）を持ちます。
 サーバーが扱うワークスペースは一度にひとつ（`workspace select` で切り替え）で、
-`SyncRuntime` はそのレプリカを持ち、ブリッジに登録します。レプリケーションエンジンそのものはアプリではなくフレームワークの実装です。
-サーバーとブリッジの起動順は問いません。ブリッジがまだ動いていなければサーバーは同期なしで動き、ブリッジが起動した時点で接続します。ブリッジが再起動したときも接続し直します。
+`SyncRuntime` はそのレプリカを持ち、ワークスペースの台帳（`.sapphire-sync/devices/`）にあるデバイスと同期します。
+レプリケーションエンジンそのものはアプリではなくフレームワークの実装です。
 
 ## ステータス出力
 
 `sapphire-sync status` はフレームワークの行（アプリ名・バージョン・エンドポイント）に
 加えて、このアプリのワークスペース単位の行を出力します——同期済みのワークスペースひとつ
-につき一行、稼働中の `SyncRuntime` からレンダリングされます。ブリッジに接続していない間は、
-その前に `bridge: not connected; reconnecting` の行が入ります。
+につき一行、稼働中の `SyncRuntime` からレンダリングされます。
 
 ## `.sapphireignore`
 
@@ -115,7 +108,7 @@ sapphire-sync はひとつのコマンド `sapphire-sync` を、ヘッドレス�
 `sapphire-sync-desktop` はデスクトップ版です。そのバイナリは CLI も兼ねます。
 引数なしで起動するとウィンドウを開き、サブコマンド（`serve`・`status`・`sync` など）を
 付けると `sapphire-sync` と同じ処理をします。ウィンドウはインストール済みサービスの
-GUI クライアントです。フレームワークの同期パネルを表示するだけで、サーバーもブリッジも
+GUI クライアントです。フレームワークの同期パネルを表示するだけで、サーバーは
 自分では起動しません。ウィンドウを閉じても同期は止まりません。
 
 Windows では Vulkan で描画します。DX12 のデバイスはリモートデスクトップの

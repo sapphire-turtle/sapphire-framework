@@ -33,23 +33,21 @@ Download the installer for your platform from [sapphire-framework's latest relea
 `sapphire-sync-desktop_<version>_x64-setup.exe` (Windows), `sapphire-sync-desktop_<version>_aarch64.dmg` (macOS) or
 `sapphire-sync-desktop_<version>_x86_64.AppImage` (Linux). It puts `sapphire-sync` on your `PATH` and keeps itself up to
 date; its first start asks to keep the app server running in the background, for the MCP
-server and HTTP clients while the window is closed. Sync goes through Sapphire Bridge,
-which has an installer of its own on the same release (`sapphire-bridge-desktop-*`).
+server and HTTP clients while the window is closed.
 
 ### Headless: install script
 
 ```sh
 # Linux, macOS
-curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.sh | sh -s -- bridge sync
+curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.sh | sh -s -- sync
 ```
 
 ```powershell
 # Windows
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.ps1))) bridge sync
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.ps1))) sync
 ```
 
-This installs `sapphire-sync` and `sapphire-bridge`, which it syncs through, into
-`~/.local/bin`, checking each download's SHA-256 and signature first. See the
+This installs `sapphire-sync` into `~/.local/bin`, checking each download's SHA-256 and signature first. See the
 [install script's README](https://github.com/sapphire-turtle/sapphire-framework/tree/main/install)
 for the options.
 
@@ -63,44 +61,36 @@ cargo install sapphire-sync-headless
 
 Either installs the `sapphire-sync` binary. (0.13 to 0.14 were published as the
 `sapphire-sync` crate.)
-`sapphire-bridge`, which it syncs through, is the `sapphire-bridge-headless`
-crate (`cargo binstall sapphire-bridge-headless`; it was the `sapphire-bridge`
-crate up to 0.23).
 
 ## Quick start
 
 ```console
-$ sapphire-bridge serve &            # the always-on peer (sapphire-bridge app)
 $ sapphire-sync workspace init --sync ~/Documents/notes
 $ sapphire-sync serve &             # this host's sync node
-$ sapphire-sync workspace show      # this host's workspace, then the workgroup's
+$ sapphire-sync device invite       # a ticket for another device
 ```
 
-Workgroups and devices are `sapphire-bridge`'s (`sapphire-bridge workgroup
-create`, `sapphire-bridge device invite`, `sapphire-bridge workgroup join`); see
-the framework repository's README. Since sapphire-framework 0.24 this app no
-longer re-exports them. Its own framework verbs are `serve`, `status`,
-`service`, `update`, `workspace`, `api-key` and `config`.
+On the other device, `sapphire-sync workspace join <ticket> ~/Documents/notes` pairs
+with this one and brings the workspace there; `sapphire-sync device list` shows the
+workspace's devices. Its framework verbs are `serve`, `status`, `service`, `update`,
+`workspace`, `device`, `api-key` and `config`.
 
 ## How the pieces fit
 
 This repository ships one command, `sapphire-sync`, in two editions — the
 headless one and the desktop app, which runs the same commands: the app server
-plus the CLI. The always-on
-peer it talks to is the `sapphire-bridge` app; run exactly one
-`sapphire-sync serve` per host. The server serves one workspace at a time
-(`workspace select` switches it); the `SyncRuntime` mounts its replica and
-registers it with the bridge; the app itself implements
-nothing of the replication engine. The two may start in either order: a
-server whose bridge is not running yet serves without sync and connects once
-the bridge is up, and again after the bridge restarts.
+plus the CLI. Run exactly one `sapphire-sync serve` per host: it is this host's
+sync node, with its own iroh endpoint and key (`<data dir>/node.key`). The server
+serves one workspace at a time (`workspace select` switches it); the `SyncRuntime`
+mounts its replica and syncs it with the devices of the workspace's ledger
+(`.sapphire-sync/devices/`); the app itself implements nothing of the replication
+engine.
 
 ## Status output
 
 `sapphire-sync status` prints the framework's rows (app, version, endpoint) plus
 this app's per-workspace rows — one line per synced workspace, rendered from the
-live `SyncRuntime` — after a `bridge: not connected; reconnecting` line while the
-server has no connection to the bridge.
+live `SyncRuntime`.
 
 ## `.sapphireignore`
 
@@ -124,7 +114,7 @@ One-shot verbs never start the daemon. When no server is listening they print
 `sapphire-sync-desktop` is the desktop edition. Its binary is also the CLI: run
 bare it opens the window, and with a subcommand (`serve`, `status`, `sync`, …) it
 does what `sapphire-sync` does. The window is a GUI client of the installed
-services: it shows the framework's sync panel and never runs a server or bridge
+services: it shows the framework's sync panel and never runs a server
 itself, so closing the window does not stop sync.
 
 On Windows it renders with Vulkan, because the DX12 device is lost whenever a

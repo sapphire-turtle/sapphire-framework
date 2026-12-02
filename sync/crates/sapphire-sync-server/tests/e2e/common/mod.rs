@@ -318,7 +318,7 @@ pub async fn enable_sync(host: &Host) {
 
 /// Two hosts sharing one workspace, synced, introduced and settled.
 ///
-/// Each host founds its own workgroup; [`introduce`] then gives each host a copy of the
+/// Each host founds its own ledger; [`introduce`] then gives each host a copy of the
 /// other's device record (so each node lets the other in) and the same
 /// `sync-id` (the workspace identity both servers key on). Both then enable sync, which
 /// dials immediately. The returned pair has open live sessions; the caller can write

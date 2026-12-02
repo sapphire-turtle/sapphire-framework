@@ -13,7 +13,7 @@
 //!
 //! The pieces:
 //!
-//! - [`ToolContext`]: what a tool holds — the IPC link to the app server, and the bridge.
+//! - [`ToolContext`]: what a tool holds — the IPC link to the app server.
 //! - [`framework_tools`] and [`workspace_write_tools`]: the framework's tools, generic over
 //!   the application's handler so an app adds them to its own `ToolRouter`.
 //! - [`FrameworkServer`]: the handler an app gets when it adds no tools of its own.

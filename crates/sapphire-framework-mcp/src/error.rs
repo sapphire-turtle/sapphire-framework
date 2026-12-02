@@ -14,10 +14,6 @@ pub enum Error {
     #[error("the connection to the {0} server was lost; try again")]
     Disconnected(&'static str),
 
-    /// The bridge could not be reached, or refused the request.
-    #[error("the sapphire-bridge: {0}")]
-    Bridge(sapphire_ipc::Error),
-
     /// The server answered the call with an error, or the IPC layer failed.
     #[error(transparent)]
     Ipc(#[from] sapphire_ipc::Error),

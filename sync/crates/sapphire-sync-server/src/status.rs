@@ -12,7 +12,7 @@ use sapphire_sync_core::framework::server::{StatusRow, SyncRuntime, SyncStatus};
 ///
 /// The framework's status report renders the app's rows after its own fields,
 /// calling this once per report. Every workspace the runtime syncs gets one
-/// row — `synced as <id>, N peer(s)`, the workgroup's device count minus this
+/// row — `synced as <id>, N peer(s)`, the ledger's device count minus this
 /// host per the framework's convention, and `paused: <reason>` appended when
 /// replication is paused. A workspace that is not synced has no row: the
 /// framework's own `workspace show` already reports the server's workspace

@@ -2,7 +2,7 @@
 
 The desktop edition of [sapphire-sync](https://github.com/sapphire-turtle/sapphire-framework/tree/main/sync) — peer-to-peer file sync over [sapphire-framework](https://github.com/sapphire-turtle/sapphire-framework). Built with [egui](https://github.com/emilk/egui) / eframe.
 
-Its binary is also the CLI: run bare it opens the window, and with a subcommand (`serve`, `status`, `sync`, `workspace`, …) it does what `sapphire-sync` does. The window is a client of the service-managed `sapphire-sync serve` and `sapphire-bridge`, which it reaches over IPC and never starts itself; closing it does not stop sync.
+Its binary is also the CLI: run bare it opens the window, and with a subcommand (`serve`, `status`, `sync`, `workspace`, …) it does what `sapphire-sync` does. The window is a client of the service-managed `sapphire-sync serve`, which it reaches over IPC and never starts itself; closing it does not stop sync.
 
 ## Installation
 

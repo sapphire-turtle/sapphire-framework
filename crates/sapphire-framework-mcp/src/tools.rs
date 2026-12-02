@@ -1,9 +1,9 @@
 //! The framework's tools.
 //!
 //! The same vocabulary as the framework's half of the CLI, cut to what an agent should be
-//! handed: reading the server's state, the workgroup's, and the workspace's files. The
+//! handed: reading the server's state, the workspace's devices, and its files. The
 //! commands that change who may connect or where the workspace lives (`device invite` /
-//! `retire`, `api-key`, `workgroup join`, `workspace select` / `move` / `remove`,
+//! `retire`, `api-key`, `workspace join` / `select` / `move` / `remove`,
 //! `service`) stay with the human at the CLI.
 //!
 //! Writing the workspace's files is a separate set, [`workspace_write_tools`]: most apps
@@ -33,7 +33,7 @@ use crate::error::{Error, Result};
 pub const DEFAULT_SEARCH_LIMIT: usize = 10;
 
 /// The framework's read-only tools: `status`, `workspace_show`, `workspace_search`,
-/// `workspace_read_file`, `workspace_list_dir`, `workgroup_show` and `device_list`.
+/// `workspace_read_file`, `workspace_list_dir` and `device_list`.
 pub fn framework_tools<S>() -> ToolRouter<S>
 where
     S: AsRef<ToolContext> + Send + Sync + 'static,
@@ -123,18 +123,6 @@ where
                     )
                     .await?;
                 json(&result.entries)
-            },
-        ))
-        .with_route(route::<S, Empty, _, _>(
-            tool(
-                "workgroup_show",
-                "Show the workgroup this host belongs to, if any.",
-                None,
-            )
-            .annotate(read_only()),
-            |ctx, Empty {}| async move {
-                let status = ctx.bridge().await?.status().await.map_err(Error::Bridge)?;
-                json(&status.workgroup)
             },
         ))
         .with_route(route::<S, Empty, _, _>(
@@ -366,7 +354,6 @@ mod tests {
             "workspace_search",
             "workspace_read_file",
             "workspace_list_dir",
-            "workgroup_show",
             "device_list",
         ] {
             assert!(

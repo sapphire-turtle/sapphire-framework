@@ -7949,6 +7949,7 @@ dependencies = [
  "corundum-framework-service",
  "grain-id",
  "indexmap",
+ "jiff",
  "libc",
  "metrics",
  "metrics-exporter-prometheus",
@@ -7962,6 +7963,7 @@ dependencies = [
  "sapphire-framework-ipc",
  "sapphire-framework-keys",
  "sapphire-framework-mcp",
+ "sapphire-framework-net",
  "sapphire-framework-registry",
  "sapphire-framework-server",
  "sapphire-framework-session",
@@ -7984,7 +7986,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-server-api"
-version = "7.0.0"
+version = "8.0.0"
 dependencies = [
  "grain-id",
  "sapphire-framework-bridge-api",
@@ -8153,15 +8155,14 @@ dependencies = [
 name = "sapphire-sync-server"
 version = "0.29.2"
 dependencies = [
- "sapphire-framework-bridge",
- "sapphire-framework-bridge-api",
- "sapphire-framework-bridge-client",
+ "grain-id",
+ "sapphire-framework-net",
+ "sapphire-framework-registry",
  "sapphire-sync-api",
  "sapphire-sync-core",
  "serde_json",
  "tempfile",
  "tokio",
- "toml",
  "tracing-subscriber",
 ]
 

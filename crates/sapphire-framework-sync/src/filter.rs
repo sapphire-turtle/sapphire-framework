@@ -19,6 +19,13 @@ const CONFLICT_TAG: &str = ".conflict-";
 /// The app directory's subdirectory of synced vectors (#187).
 pub const EMBEDDED_DIR: &str = "embedded";
 
+/// The app directory's device ledger (#442): one record per device of the workspace.
+pub const DEVICES_DIR: &str = "devices";
+
+/// The app directory's subdirectories where the newest version of a file wins and no
+/// conflict copy is kept.
+const NEWEST_WINS: [&str; 2] = [EMBEDDED_DIR, DEVICES_DIR];
+
 /// Declarative sync filter: the built-in rule for an app name plus `.sapphireignore`.
 pub struct SyncFilter {
     app_dir: String,
@@ -68,9 +75,11 @@ impl SyncFilter {
             return false;
         }
         // Two vectors at one path were computed from the same input, so the newest wins and
-        // a conflict copy would only be clutter that nothing reads. Built in rather than left
-        // to `.sapphireignore`, which a user may edit.
-        if self.is_embedded_conflict(rel) {
+        // a conflict copy would only be clutter that nothing reads. A device record is the
+        // same: two edits of one device's priority meet as newest-wins, and a copy would
+        // read as a second device. Built in rather than left to `.sapphireignore`, which a
+        // user may edit.
+        if self.is_newest_wins_conflict(rel) {
             return false;
         }
         match &self.ignore {
@@ -83,20 +92,21 @@ impl SyncFilter {
 }
 
 impl SyncFilter {
-    /// Whether `rel` is a conflict copy under `.<app>/embedded/`.
-    fn is_embedded_conflict(&self, rel: &str) -> bool {
-        let Some(inside) = rel
+    /// Whether `rel` is a conflict copy under one of [`NEWEST_WINS`].
+    fn is_newest_wins_conflict(&self, rel: &str) -> bool {
+        let Some(in_app) = rel
             .strip_prefix(self.app_dir.as_str())
-            .and_then(|r| r.strip_prefix('/'))
-            .and_then(|r| r.strip_prefix(EMBEDDED_DIR))
             .and_then(|r| r.strip_prefix('/'))
         else {
             return false;
         };
-        inside
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.contains(CONFLICT_TAG))
+        NEWEST_WINS.iter().any(|dir| {
+            in_app
+                .strip_prefix(dir)
+                .and_then(|r| r.strip_prefix('/'))
+                .and_then(|inside| inside.rsplit('/').next())
+                .is_some_and(|name| name.contains(CONFLICT_TAG))
+        })
     }
 }
 
@@ -143,6 +153,20 @@ mod tests {
         // Elsewhere, a conflict copy is the user's data and syncs.
         assert!(f.allows("notes/a.conflict-0000-1.md", false));
         assert!(f.allows(".test-app/state.conflict-0000-1.toml", false));
+    }
+
+    #[test]
+    fn no_conflict_copies_of_device_records() {
+        let (_d, f) = filter_with(None);
+        let copy = crate::merge::conflict_path(
+            ".test-app/devices/0011aabb.toml",
+            &crate::vv::Dot {
+                replica: crate::id::ReplicaId(uuid::Uuid::from_u128(7)),
+                counter: 3,
+            },
+        );
+        assert!(!f.allows(&copy, false), "{copy}");
+        assert!(f.allows(".test-app/devices/0011aabb.toml", false));
     }
 
     #[test]

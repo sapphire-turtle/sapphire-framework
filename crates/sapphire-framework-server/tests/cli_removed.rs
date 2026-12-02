@@ -33,8 +33,8 @@ async fn the_bridge_s_subcommands_are_gone() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("run")).unwrap();
     for args in [
+        // `device` is back, as the app's own (#442): its workspace's ledger.
         &["workgroup", "show"][..],
-        &["device", "list"],
         &["embedding", "show"],
     ] {
         let run = cli(tmp.path(), args).await;

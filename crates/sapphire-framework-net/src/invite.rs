@@ -20,8 +20,8 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(10 * 60);
 /// What a joiner needs to reach the inviter and prove it was invited.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Ticket {
-    /// The workgroup being joined.
-    pub workgroup_id: GrainId,
+    /// The group being joined: a workspace, or the bridge's workgroup.
+    pub group_id: GrainId,
     /// The inviter's address, as iroh encodes a `NodeAddr`.
     pub node_addr: Vec<u8>,
     /// The single-use secret.
@@ -62,6 +62,10 @@ pub struct Invite {
     pub secret_hex: String,
     /// What the joining device will be called.
     pub device_name: String,
+    /// The group it admits into, when the file serves several: an app server's invites
+    /// name the workspace. `None` for the bridge's, which has one workgroup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GrainId>,
     /// When it stops working.
     pub expires_at: Timestamp,
     /// When it was used, if it was.
@@ -115,6 +119,16 @@ impl Invites {
 
     /// Issue an invite, returning it and the secret to put in the ticket.
     pub fn create(&mut self, device_name: &str, ttl: Duration) -> Result<(Invite, [u8; 32])> {
+        self.create_for(None, device_name, ttl)
+    }
+
+    /// Issue an invite into `group`, returning it and the secret to put in the ticket.
+    pub fn create_for(
+        &mut self,
+        group: Option<GrainId>,
+        device_name: &str,
+        ttl: Duration,
+    ) -> Result<(Invite, [u8; 32])> {
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret)
             .map_err(|e| Error::Config(format!("no system random source: {e}")))?;
@@ -122,6 +136,7 @@ impl Invites {
             id: GrainId::random(),
             secret_hex: secret.iter().map(|b| format!("{b:02x}")).collect(),
             device_name: device_name.to_owned(),
+            group,
             expires_at: Timestamp::now()
                 + SignedDuration::try_from(ttl).unwrap_or(SignedDuration::ZERO),
             used_at: None,
@@ -151,15 +166,23 @@ impl Invites {
         self.take(secret, Some(device_name))
     }
 
-    fn take(&mut self, secret: &[u8; 32], device_name: Option<&str>) -> Result<Invite> {
+    /// The group the invite behind `secret` admits into, without using it up: what an app
+    /// server answering a pairing needs to know before it can open the right ledger. `None`
+    /// for no such invite, or one issued with no group. Re-reads the file first.
+    pub fn group_of(&mut self, secret: &[u8; 32]) -> Result<Option<GrainId>> {
         self.reload()?;
+        Ok(self.find(secret).and_then(|i| self.entries[i].group))
+    }
+
+    /// The index of the invite behind `secret`.
+    ///
+    /// Constant time, and over every entry: returning early on the first match would leak
+    /// which invite matched through timing.
+    fn find(&self, secret: &[u8; 32]) -> Option<usize> {
         let offered = secret
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-
-        // Constant time, and over every entry: returning early on the first match would
-        // leak which invite matched through timing.
         let mut found: Option<usize> = None;
         for (i, invite) in self.entries.iter().enumerate() {
             let hit: bool = invite
@@ -171,7 +194,12 @@ impl Invites {
                 found = Some(i);
             }
         }
-        let Some(i) = found else {
+        found
+    }
+
+    fn take(&mut self, secret: &[u8; 32], device_name: Option<&str>) -> Result<Invite> {
+        self.reload()?;
+        let Some(i) = self.find(secret) else {
             return Err(Error::Unauthorized("no matching invite".to_owned()));
         };
         if self.entries[i].used_at.is_some() {
@@ -248,7 +276,7 @@ mod tests {
     #[test]
     fn a_ticket_round_trips_through_its_text_form() {
         let ticket = Ticket {
-            workgroup_id: grain_id::GrainId::random(),
+            group_id: grain_id::GrainId::random(),
             node_addr: vec![1, 2, 3, 4],
             secret: [7u8; 32],
             expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),
@@ -256,14 +284,14 @@ mod tests {
         let text = ticket.encode();
         assert!(text.starts_with(TICKET_PREFIX), "{text}");
         let back = Ticket::decode(&text).unwrap();
-        assert_eq!(back.workgroup_id, ticket.workgroup_id);
+        assert_eq!(back.group_id, ticket.group_id);
         assert_eq!(back.secret, ticket.secret);
     }
 
     #[test]
     fn a_ticket_survives_being_pasted_with_whitespace() {
         let ticket = Ticket {
-            workgroup_id: grain_id::GrainId::random(),
+            group_id: grain_id::GrainId::random(),
             node_addr: vec![],
             secret: [1u8; 32],
             expires_at: jiff::Timestamp::now(),
@@ -375,5 +403,21 @@ mod tests {
         let (_a, first) = invites.create("a", DEFAULT_TTL).unwrap();
         let (_b, second) = invites.create("b", DEFAULT_TTL).unwrap();
         assert_ne!(first, second, "two invites must not share a secret");
+    }
+
+    #[test]
+    fn an_invite_names_its_group_without_being_spent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("invites.toml");
+        let group = GrainId::random();
+        let (_, secret) = Invites::load(&path)
+            .unwrap()
+            .create_for(Some(group), "phone", DEFAULT_TTL)
+            .unwrap();
+        let mut invites = Invites::load(&path).unwrap();
+        assert_eq!(invites.group_of(&secret).unwrap(), Some(group));
+        assert_eq!(invites.group_of(&[0u8; 32]).unwrap(), None);
+        // Still usable.
+        invites.redeem(&secret).unwrap();
     }
 }

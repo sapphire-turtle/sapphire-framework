@@ -40,9 +40,14 @@ fn offline() -> NetConfig {
 /// The transport for `net`, with its relay set already resolved the way the bridge does.
 async fn transport(tmp: &tempfile::TempDir, name: &str, net: &NetConfig) -> IrohTransport {
     let config = merge_relays(net, None).unwrap();
-    IrohTransport::new(&tmp.path().join(name), net, &config)
-        .await
-        .unwrap()
+    IrohTransport::new(
+        &tmp.path().join(name),
+        &sapphire_framework_net::Protocols::new("test-app").unwrap(),
+        net,
+        &config,
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

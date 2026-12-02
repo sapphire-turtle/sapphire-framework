@@ -17,9 +17,6 @@ use sapphire_sync_core::framework::server::{StatusRow, SyncRuntime, SyncStatus};
 /// replication is paused. A workspace that is not synced has no row: the
 /// framework's own `workspace show` already reports the server's workspace
 /// and whether it syncs.
-///
-/// While the runtime has no connection to the bridge, a first `bridge` row says
-/// so: the framework reconnects on its own, and until then nothing syncs.
 pub fn status_rows(runtime: Arc<SyncRuntime>) -> Arc<dyn Fn() -> Vec<StatusRow> + Send + Sync> {
     Arc::new(move || {
         // The closure is sync (the framework calls it from a sync context),
@@ -33,16 +30,12 @@ pub fn status_rows(runtime: Arc<SyncRuntime>) -> Arc<dyn Fn() -> Vec<StatusRow> 
             // The runtime holds its roots in a map; report them in a stable
             // order.
             roots.sort();
-            let bridge = (!runtime.is_connected()).then(|| StatusRow {
-                name: "bridge".to_owned(),
-                value: "not connected; reconnecting".to_owned(),
-            });
-            bridge
-                .into_iter()
-                .chain(roots.iter().filter_map(|root| {
+            roots
+                .iter()
+                .filter_map(|root| {
                     let status = handle.block_on(runtime.status(root));
                     status.enabled.then(|| row_for(root, &status))
-                }))
+                })
                 .collect()
         })
     })
@@ -73,24 +66,23 @@ fn peers_text(peers: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sapphire_sync_core::CTX;
-    use sapphire_sync_core::framework::ipc::ManagedBy;
-    use sapphire_sync_core::framework::server::BridgeConnector;
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_runtime_without_its_bridge_says_so_first() {
-        // No bridge running: the connector finds none, and the runtime waits.
-        let runtime = Arc::new(SyncRuntime::connecting(
-            &CTX,
-            BridgeConnector::new(|| async { Ok(None) }),
-            "/bin/true".into(),
-            ManagedBy::Service,
-        ));
-        runtime.connect().await.unwrap();
-
-        let rows = status_rows(runtime)();
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].name, "bridge");
-        assert_eq!(rows[0].value, "not connected; reconnecting");
+    #[test]
+    fn a_synced_workspace_renders_its_id_and_peers() {
+        let status = SyncStatus {
+            enabled: true,
+            workspace_id: None,
+            peers: 1,
+            paused: Some("MissingRoot".into()),
+            last_error: None,
+            bridge_available: true,
+            topology: Default::default(),
+            embedding: None,
+            pending_delivery: false,
+            acknowledging_peers: 0,
+        };
+        let row = row_for(Path::new("/w/notes"), &status);
+        assert_eq!(row.name, "notes");
+        assert_eq!(row.value, "synced as -, 1 peer, paused: MissingRoot");
     }
 }

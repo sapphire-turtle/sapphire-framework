@@ -317,6 +317,20 @@ impl Devices {
         Ok(updated)
     }
 
+    /// Bring a retired device back: it may connect again, and stands in elections. A device
+    /// that is not retired is left as it is.
+    pub fn restore(&mut self, selector: &str) -> Result<Device> {
+        let i = self.index_of(selector)?;
+        if self.entries[i].retired_at.is_none() {
+            return Ok(self.entries[i].clone());
+        }
+        let mut updated = self.entries[i].clone();
+        updated.retired_at = None;
+        self.save_one(&updated)?;
+        self.entries[i] = updated.clone();
+        Ok(updated)
+    }
+
     /// Set a device's priority. A retired device has no say in anything, so it is refused.
     pub fn set_priority(&mut self, selector: &str, priority: u8) -> Result<Device> {
         let i = self.index_of(selector)?;

@@ -29,17 +29,12 @@
 //!
 //! The IPC endpoint, the stop channel and the signals are `run()`'s business
 //! in both paths; the app installs nothing there.
-//!
-//! `ManagedBy` is the transport's, which `SyncRuntime` takes.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use sapphire_sync_core::CTX;
-use sapphire_sync_core::framework::ipc::ManagedBy;
-use sapphire_sync_core::framework::server::{
-    AppServer, BridgeConnector, ReleaseSource, Settings, SyncRuntime,
-};
+use sapphire_sync_core::framework::server::{AppServer, ReleaseSource, Settings};
 
 mod status;
 
@@ -90,10 +85,8 @@ pub fn build_oneshot(_settings: &Settings, edition: Edition) -> AppServer {
 
 /// The app's embedded server: sync runtime, `AppServer`.
 ///
-/// Sync is mounted with [`AppServer::sync`]. The runtime is built here rather
-/// than by [`AppServer::sync_via_bridge`], which is the same runtime, because
-/// the status rows read it too. It is not connected yet: [`AppServer::run`]
-/// makes the first attempt, and keeps it connected from there.
+/// Sync is mounted with [`AppServer::p2p`]: the app's own endpoint, bound when
+/// [`AppServer::run`] starts serving (#442).
 /// The app's own status rows are mounted with [`AppServer::status_rows`] —
 /// built from the same runtime, so a report reads the live sync state. The
 /// server reports the app's API version (`sapphire-sync-api`) in the
@@ -103,15 +96,11 @@ pub fn build_oneshot(_settings: &Settings, edition: Edition) -> AppServer {
 /// per round, and a server stops the runtime it was given when it stops. `exe`
 /// is this executable, looked up once by the caller; `edition` the one it is.
 pub fn build_serve(_settings: &Settings, exe: &Path, edition: Edition) -> AppServer {
-    let runtime = Arc::new(SyncRuntime::connecting(
-        &CTX,
-        BridgeConnector::standard(CTX.app_name, VERSION),
-        exe.to_path_buf(),
-        ManagedBy::Service,
-    ));
-    AppServer::new(&CTX, VERSION)
+    let _ = exe;
+    let server = AppServer::new(&CTX, VERSION)
         .releases(edition.releases())
         .app_api(sapphire_sync_api::API_VERSION)
-        .sync(Arc::clone(&runtime))
-        .status_rows(status_rows(runtime))
+        .p2p();
+    let runtime = Arc::clone(server.sync_runtime().expect("p2p mounts a runtime"));
+    server.status_rows(status_rows(runtime))
 }

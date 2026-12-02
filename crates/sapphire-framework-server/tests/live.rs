@@ -11,8 +11,8 @@ mod common;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use common::LoopbackNetwork;
 use sapphire_backend::protocol as proto;
-use sapphire_framework_bridge::LoopbackNetwork;
 
 /// How long the frame counters must hold still before a host counts as quiet.
 const QUIET: Duration = Duration::from_secs(1);

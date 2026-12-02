@@ -410,25 +410,13 @@ async fn app_command(
                 let _: proto::Ack = c.call(proto::SYNC_DISABLE, serde_json::json!({})).await?;
             }
             Command::WorkspaceMap { workspace_id, dir } => {
-                // "Bring to this host…" names a folder inside the one picked, which does
-                // not exist yet. The GUI runs on the same host as the server, so it makes it.
-                std::fs::create_dir_all(&dir).map_err(|e| {
-                    sapphire_ipc::Error::Io(std::io::Error::new(
-                        e.kind(),
-                        format!("could not create {}: {e}", dir.display()),
-                    ))
-                })?;
-                // No `workspace.init` first: `sync.map` makes the marker, and a
-                // `config.toml` written here would meet the workspace's own (#253).
-                let _: proto::SyncEnableResult = c
-                    .call(
-                        proto::SYNC_MAP,
-                        proto::SyncMapParams {
-                            workspace: workspace_id.to_string(),
-                            dir,
-                        },
-                    )
-                    .await?;
+                // A workgroup's workspace is no longer placed by id: a device joins a
+                // workspace with a ticket from one of its members (#442). The page that
+                // offers this goes with the bridge's pages.
+                let _ = (workspace_id, dir);
+                return Err(sapphire_ipc::Error::Io(std::io::Error::other(
+                    "bring a workspace here with `workspace join <ticket>`: run `device invite` on one of its devices",
+                )));
             }
             _ => unreachable!("execute routes only app commands here"),
         }

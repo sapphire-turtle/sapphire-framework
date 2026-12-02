@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_backend::protocol as proto;
-use sapphire_framework_server::sync::testing::StubBridge;
+use sapphire_framework_server::sync::testing::lone_runtime;
 use sapphire_framework_server::{AppServer, SyncRuntime};
-use sapphire_ipc::{ClientInfo, Endpoint, ManagedBy, connect_or_absent};
+use sapphire_ipc::{ClientInfo, Endpoint, connect_or_absent};
 use sapphire_workspace::{AppContext, AppKind};
 
 static CTX: AppContext = AppContext::new("sapphire-syncwiring");
@@ -77,18 +77,6 @@ async fn wait_until_listening(endpoint: &Endpoint) {
     }
 }
 
-/// Wait for `check` to hold, polling a condition rather than sleeping a fixed time.
-async fn until(mut check: impl FnMut() -> bool, what: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !check() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
 fn client_info() -> ClientInfo {
     ClientInfo {
         kind: "test".into(),
@@ -104,7 +92,7 @@ struct Fixture {
     _env: EnvGuard,
     endpoint: Endpoint,
     root: PathBuf,
-    stub: StubBridge,
+    runtime: Arc<SyncRuntime>,
     client: sapphire_ipc::Client,
     server: tokio::task::JoinHandle<sapphire_framework_server::Result<()>>,
 }
@@ -118,19 +106,13 @@ impl Fixture {
         std::fs::create_dir_all(root.join(".sapphire-syncwiring")).unwrap();
         let root = root.canonicalize().unwrap();
 
-        let (stub, bridge) = StubBridge::start().await;
-        let runtime = Arc::new(SyncRuntime::new(
-            &CTX,
-            bridge,
-            "/bin/true".into(),
-            ManagedBy::Service,
-        ));
+        let runtime = lone_runtime(&CTX, &tmp.path().join("node"));
 
         let endpoint = Endpoint::in_dir("sapphire-syncwiring", tmp.path().to_path_buf());
         let server = tokio::spawn(
             AppServer::new(&CTX, "0.0.0")
                 .endpoint(endpoint.clone())
-                .sync(runtime)
+                .sync(Arc::clone(&runtime))
                 .run(),
         );
         wait_until_listening(&endpoint).await;
@@ -152,7 +134,7 @@ impl Fixture {
             _env: env,
             endpoint,
             root,
-            stub,
+            runtime,
             client,
             server,
         }
@@ -173,14 +155,14 @@ impl Drop for Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_synced_server_answers_sync_enable_and_registers_with_the_bridge() {
+async fn a_synced_server_answers_sync_enable_and_joins_the_workspace() {
     let f = Fixture::start().await;
 
     let result = f.enable().await;
     assert_eq!(
-        f.stub.last_workspaces(),
+        f.runtime.node().workspaces(),
         vec![result.workspace_id],
-        "a real server's sync.enable must reach the bridge"
+        "a real server's sync.enable must reach its node"
     );
 
     let status: proto::SyncStatusResult = f
@@ -224,16 +206,22 @@ async fn a_server_without_sync_does_not_answer_sync_enable() {
 async fn an_edit_made_outside_the_server_is_noticed_by_the_watcher() {
     let f = Fixture::start().await;
     f.enable().await;
-    let before = f.stub.peers_queries();
+    let root = f.root.clone();
+    let runtime = Arc::clone(&f.runtime);
+    let recorded = |paths: Vec<String>| paths.iter().any(|p| p == "by-hand.md");
+    assert!(!recorded(runtime.recorded_paths(&root).await));
 
-    // As if the user had opened an editor. Nothing asks the bridge until the watcher has
-    // fired and the runtime has scanned and dialled, so `peers` growing is the trace.
+    // As if the user had opened an editor. Nothing records it until the watcher has fired
+    // and the runtime has scanned.
     std::fs::write(f.root.join("by-hand.md"), "typed directly").unwrap();
-    until(
-        || f.stub.peers_queries() > before,
-        "the watcher to notice an edit the server did not make",
-    )
-    .await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !recorded(runtime.recorded_paths(&root).await) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the watcher never noticed an edit the server did not make"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -289,8 +277,8 @@ async fn switching_moves_sync_to_the_new_workspace_and_back() {
         .unwrap();
     assert!(!switched.sync.enabled);
     assert!(
-        f.stub.last_workspaces().is_empty(),
-        "the first is unregistered"
+        f.runtime.node().workspaces().is_empty(),
+        "the first is left"
     );
 
     // Files go to the new one now.
@@ -320,7 +308,7 @@ async fn switching_moves_sync_to_the_new_workspace_and_back() {
         .await
         .unwrap();
     assert!(back.sync.enabled);
-    assert_eq!(f.stub.last_workspaces(), vec![first]);
+    assert_eq!(f.runtime.node().workspaces(), vec![first]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

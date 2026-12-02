@@ -30,7 +30,8 @@ pub use serde;
 pub use bridge_embedder::BridgeEmbedder;
 pub use config::{HybridConfig, RetrieveConfig, VectorDb};
 pub use context::{
-    AppContext, DEFAULT_WORKSPACE_NAME, WORKSPACES_DIR, default_workspace_dir, workspaces_dir,
+    AppContext, DEFAULT_WORKSPACE_NAME, MAX_PROTOCOL_PREFIX, WORKSPACES_DIR, default_workspace_dir,
+    workspaces_dir,
 };
 pub use indexer::{
     IndexHook, SyncReport, SyncWithHookError, path_to_doc_id, sync_workspace,
@@ -39,7 +40,9 @@ pub use indexer::{
 pub use sapphire_bridge_api::EmbedModelInfo;
 pub use workspace::Workspace;
 pub use workspace::{DEFAULT_WORKSPACE_MARKER, path_uuid};
-pub use workspace_state::{DbInfo, EmbedPolicy, RetrieveParams, SearchMode, WorkspaceState};
+pub use workspace_state::{
+    DEVICES_DIR, DbInfo, EmbedPolicy, PROTECTED_DIRS, RetrieveParams, SearchMode, WorkspaceState,
+};
 
 // Re-export sapphire-retrieve public API so callers can use a single dependency.
 /// Retrieve cache schema version. Retained for API compatibility with the

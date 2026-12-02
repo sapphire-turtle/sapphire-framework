@@ -77,6 +77,11 @@ impl Current {
         &self.host
     }
 
+    /// The application this server serves.
+    pub fn ctx(&self) -> &'static AppContext {
+        self.ctx
+    }
+
     /// The sync runtime, when this server syncs.
     pub fn sync(&self) -> Option<&Arc<SyncRuntime>> {
         self.sync.as_ref()
@@ -104,16 +109,53 @@ impl Current {
         Ok(result)
     }
 
-    /// Place the workgroup workspace `selector` at `dir`, make it current and sync it.
+    /// Join the workspace a ticket names, placing it at `dir`, make it current and sync it.
     ///
-    /// `dir` needs no marker: placing makes one. One that an older `workspace.init` made
-    /// first may hold a `config.toml` with nothing but the `[workspace]` registry, which
-    /// would meet the workspace's own `config.toml` as a conflict on the first sync and win
-    /// (#253), so a directory mapped for the first time loses it.
-    pub async fn map(&self, selector: &str, dir: &Path) -> Result<GrainId> {
+    /// Pairs as `device_name` (the host's name when `None`), or — with `claim` — takes over
+    /// the existing record of that name, keeping its device id: how a device that was a
+    /// member before re-pairs. `dir` is made when missing, and needs no marker: joining
+    /// makes one, writes the workspace's sync id and the two devices' records, and the rest
+    /// arrives with the first sync.
+    ///
+    /// A `dir` already syncing under another identity is refused before any pairing.
+    pub async fn join(
+        &self,
+        ticket: &str,
+        dir: &Path,
+        device_name: Option<&str>,
+        claim: bool,
+    ) -> Result<GrainId> {
         let runtime = self.runtime()?;
-        let first = !has_sync_id(self.ctx, &resolve(dir)?);
-        let root = runtime.place(selector, dir).await?;
+        let ticket = sapphire_framework_net::invite::Ticket::decode(ticket)?;
+        std::fs::create_dir_all(dir).map_err(Error::Io)?;
+        let root = resolve(dir)?;
+        let id_path = crate::sync::sync_id_path(self.ctx.app_name, &root);
+        let first = match std::fs::read_to_string(&id_path) {
+            Ok(existing) if existing.trim() != ticket.group_id.to_string() => {
+                return Err(Error::SyncId(format!(
+                    "{} already syncs as {}, not {}",
+                    root.display(),
+                    existing.trim(),
+                    ticket.group_id
+                )));
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        let name = device_name
+            .map(str::to_owned)
+            .unwrap_or_else(crate::sync::node::host_name);
+        let joined = runtime.node().join(&ticket, &name, claim).await?;
+
+        let marker = root.join(format!(".{}", self.ctx.app_name));
+        std::fs::create_dir_all(&marker).map_err(Error::Io)?;
+        if first {
+            std::fs::write(&id_path, format!("{}\n", joined.workspace_id)).map_err(Error::Io)?;
+        }
+        joined.write_ledger(self.ctx, &root)?;
+        // A marker an older `workspace.init` made first may hold a `config.toml` with
+        // nothing but the `[workspace]` registry, which would meet the workspace's own as a
+        // conflict on the first sync and win (#253).
         if first {
             let config = Workspace::from_root(self.ctx, &root)?.config_path();
             if let Err(err) = drop_bare_registry(&config) {

@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_backend::protocol as proto;
-use sapphire_framework_server::sync::testing::StubBridge;
+use sapphire_framework_server::sync::testing::lone_runtime;
 use sapphire_framework_server::{AppServer, SyncRuntime};
-use sapphire_ipc::{Client, ClientInfo, Endpoint, ManagedBy, connect_or_absent};
+use sapphire_ipc::{Client, ClientInfo, Endpoint, connect_or_absent};
 use sapphire_workspace::{AppContext, AppKind};
 
 static CTX_A: AppContext = AppContext::new("sapphire-hostreg-a");
@@ -84,24 +84,18 @@ async fn wait_until_listening(endpoint: &Endpoint) {
     }
 }
 
-/// Start a sync-mounted server on `endpoint` against a fresh stub bridge.
+/// Start a sync-mounted server on `endpoint`, its node alone on a loopback network.
 async fn start(
     ctx: &'static AppContext,
     endpoint: &Endpoint,
-) -> (StubBridge, tokio::task::JoinHandle<()>) {
-    let (stub, bridge) = StubBridge::start().await;
-    let runtime = Arc::new(SyncRuntime::new(
-        ctx,
-        bridge,
-        PathBuf::from("/bin/true"),
-        ManagedBy::Service,
-    ));
+) -> (Arc<SyncRuntime>, tokio::task::JoinHandle<()>) {
+    let runtime = lone_runtime(ctx, &ctx.data_dir().join("node"));
     let server = AppServer::new(ctx, "0.0.0")
         .endpoint(endpoint.clone())
-        .sync(runtime);
+        .sync(Arc::clone(&runtime));
     let task = tokio::spawn(async move { server.run().await.unwrap() });
     wait_until_listening(endpoint).await;
-    (stub, task)
+    (runtime, task)
 }
 
 async fn client(ctx: &'static AppContext, endpoint: &Endpoint) -> Client {
@@ -155,7 +149,7 @@ async fn init_selects_and_sync_switches_on_and_off_for_the_current_workspace() {
     let _env = point_at(&CTX_A, VARS_A, tmp.path());
     let endpoint = Endpoint::in_dir("sapphire-hostreg-a", tmp.path().join("run"));
     std::fs::create_dir_all(tmp.path().join("run")).unwrap();
-    let (stub, task) = start(&CTX_A, &endpoint).await;
+    let (runtime, task) = start(&CTX_A, &endpoint).await;
     let c = client(&CTX_A, &endpoint).await;
     assert!(current(&c).await.is_none(), "no workspace before the first");
 
@@ -187,7 +181,7 @@ async fn init_selects_and_sync_switches_on_and_off_for_the_current_workspace() {
         Some(enabled.workspace_id),
         "a disabled workspace keeps its id"
     );
-    drop(stub);
+    drop(runtime);
     drop(c);
     stop(&CTX_A, &endpoint, task).await;
 }
@@ -199,7 +193,7 @@ async fn serve_comes_back_to_the_workspace_and_its_sync() {
     std::fs::create_dir_all(tmp.path().join("run")).unwrap();
     let endpoint = Endpoint::in_dir("sapphire-hostreg-b", tmp.path().join("run"));
 
-    let (_stub, task) = start(&CTX_B, &endpoint).await;
+    let (_runtime, task) = start(&CTX_B, &endpoint).await;
     let c = client(&CTX_B, &endpoint).await;
     let root = tmp.path().join("kept");
     std::fs::create_dir_all(&root).unwrap();
@@ -211,9 +205,9 @@ async fn serve_comes_back_to_the_workspace_and_its_sync() {
     drop(c);
     stop(&CTX_B, &endpoint, task).await;
 
-    let (stub, task) = start(&CTX_B, &endpoint).await;
+    let (runtime, task) = start(&CTX_B, &endpoint).await;
     until("the workspace's sync to come back", || {
-        stub.last_workspaces().contains(&e.workspace_id)
+        runtime.node().workspaces().contains(&e.workspace_id)
     })
     .await;
     let c = client(&CTX_B, &endpoint).await;
@@ -235,7 +229,7 @@ async fn a_workspace_gone_while_stopped_stays_selected_and_unreachable() {
     let _env = point_at(&CTX_D, VARS_D, tmp.path());
     std::fs::create_dir_all(tmp.path().join("run")).unwrap();
     let endpoint = Endpoint::in_dir("sapphire-hostreg-d", tmp.path().join("run"));
-    let (_stub, task) = start(&CTX_D, &endpoint).await;
+    let (_runtime, task) = start(&CTX_D, &endpoint).await;
     let c = client(&CTX_D, &endpoint).await;
     let root = tmp.path().join("vanishing");
     std::fs::create_dir_all(&root).unwrap();
@@ -244,7 +238,7 @@ async fn a_workspace_gone_while_stopped_stays_selected_and_unreachable() {
     stop(&CTX_D, &endpoint, task).await;
     std::fs::remove_dir_all(&root).unwrap();
 
-    let (_stub, task) = start(&CTX_D, &endpoint).await;
+    let (_runtime, task) = start(&CTX_D, &endpoint).await;
     let c = client(&CTX_D, &endpoint).await;
     let ws = current(&c).await.expect("still the selected workspace");
     assert_eq!(ws.root, made.root);
@@ -278,7 +272,7 @@ async fn the_cli_renders_the_current_workspace_or_says_there_is_none() {
     let _env = point_at(&CTX_C, VARS_C, tmp.path());
     std::fs::create_dir_all(tmp.path().join("run")).unwrap();
     let endpoint = Endpoint::in_dir("sapphire-hostreg-c", tmp.path().join("run"));
-    let (_stub, task) = start(&CTX_C, &endpoint).await;
+    let (_runtime, task) = start(&CTX_C, &endpoint).await;
     let c = client(&CTX_C, &endpoint).await;
 
     let mut out = String::new();
@@ -330,11 +324,11 @@ async fn an_older_servers_list_becomes_the_selection() {
     )
     .unwrap();
 
-    let (stub, task) = start(&CTX_E, &endpoint).await;
+    let (runtime, task) = start(&CTX_E, &endpoint).await;
     let c = client(&CTX_E, &endpoint).await;
     assert_eq!(current(&c).await.unwrap().root, synced);
     until("the migrated workspace to sync", || {
-        !stub.last_workspaces().is_empty()
+        !runtime.node().workspaces().is_empty()
     })
     .await;
     drop(c);
@@ -369,7 +363,7 @@ async fn a_moved_workspace_keeps_its_files_its_sync_and_its_replica() {
     let _env = point_at(&CTX_F, VARS_F, tmp.path());
     std::fs::create_dir_all(tmp.path().join("run")).unwrap();
     let endpoint = Endpoint::in_dir("sapphire-hostreg-f", tmp.path().join("run"));
-    let (stub, task) = start(&CTX_F, &endpoint).await;
+    let (runtime, task) = start(&CTX_F, &endpoint).await;
     let c = client(&CTX_F, &endpoint).await;
 
     let wrong = tmp.path().join("wrong");
@@ -410,7 +404,7 @@ async fn a_moved_workspace_keeps_its_files_its_sync_and_its_replica() {
     assert!(moved.reachable);
     assert!(moved.sync.enabled, "still synced");
     assert_eq!(moved.workspace_id, Some(enabled.workspace_id));
-    assert!(stub.last_workspaces().contains(&enabled.workspace_id));
+    assert!(runtime.node().workspaces().contains(&enabled.workspace_id));
     assert!(
         !CTX_F.cache_dir_for(&made.root).exists(),
         "the old cache is gone"
@@ -457,7 +451,7 @@ async fn a_moved_workspace_keeps_its_files_its_sync_and_its_replica() {
     stop(&CTX_F, &endpoint, task).await;
 
     // A restart comes back to the new root.
-    let (_stub, task) = start(&CTX_F, &endpoint).await;
+    let (_runtime, task) = start(&CTX_F, &endpoint).await;
     let c = client(&CTX_F, &endpoint).await;
     assert_eq!(current(&c).await.unwrap().root, to);
     drop(c);
@@ -477,7 +471,7 @@ async fn a_removed_workspace_is_let_go_and_deleted_only_when_asked() {
     let _env = point_at(&CTX_G, VARS_G, tmp.path());
     std::fs::create_dir_all(tmp.path().join("run")).unwrap();
     let endpoint = Endpoint::in_dir("sapphire-hostreg-g", tmp.path().join("run"));
-    let (stub, task) = start(&CTX_G, &endpoint).await;
+    let (runtime, task) = start(&CTX_G, &endpoint).await;
     let c = client(&CTX_G, &endpoint).await;
 
     let kept = tmp.path().join("kept");
@@ -497,7 +491,7 @@ async fn a_removed_workspace_is_let_go_and_deleted_only_when_asked() {
         .unwrap();
     assert!(current(&c).await.is_none());
     assert!(kept.join("a.md").is_file(), "the files stay");
-    assert!(!stub.last_workspaces().contains(&enabled.workspace_id));
+    assert!(!runtime.node().workspaces().contains(&enabled.workspace_id));
 
     let doomed = tmp.path().join("doomed");
     std::fs::create_dir_all(&doomed).unwrap();
@@ -516,7 +510,7 @@ async fn a_removed_workspace_is_let_go_and_deleted_only_when_asked() {
     drop(c);
     stop(&CTX_G, &endpoint, task).await;
 
-    let (_stub, task) = start(&CTX_G, &endpoint).await;
+    let (_runtime, task) = start(&CTX_G, &endpoint).await;
     let c = client(&CTX_G, &endpoint).await;
     assert!(
         current(&c).await.is_none(),

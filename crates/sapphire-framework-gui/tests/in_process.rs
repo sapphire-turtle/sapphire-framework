@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use sapphire_framework_bridge::{Bridge, BridgeDir, LoopbackNetwork, NetConfig};
 use sapphire_framework_gui::client::*;
-use sapphire_framework_server::{AppServer, BridgeConnector, SyncRuntime};
-use sapphire_ipc::{Carrier, Endpoint, ManagedBy};
+use sapphire_framework_server::sync::testing::lone_runtime;
+use sapphire_framework_server::{AppServer, BridgeConnector};
+use sapphire_ipc::{Carrier, Endpoint};
 use sapphire_workspace::{AppContext, AppKind};
 
 static CTX: AppContext = AppContext::new("sapphire-inproc");
@@ -86,15 +87,11 @@ async fn a_gui_client_sees_bridge_and_server_without_sockets() {
     tokio::spawn(async move { Arc::new(bridge).run_shared(NetConfig::default()).await });
 
     // The app server, reaching the bridge the way a phone's does, without signal handlers.
-    let runtime = Arc::new(SyncRuntime::connecting(
-        &CTX,
-        BridgeConnector::at(control, "test", "0.0.0"),
-        PathBuf::from("/nonexistent/app"),
-        ManagedBy::Service,
-    ));
+    let runtime = lone_runtime(&CTX, &run.join("node"));
     let server = AppServer::new(&CTX, "0.0.0")
         .endpoint(endpoints.app.clone())
         .signals(false)
+        .bridge_connector(BridgeConnector::at(control, "test", "0.0.0"))
         .sync(runtime);
     tokio::spawn(async move { server.run().await });
 

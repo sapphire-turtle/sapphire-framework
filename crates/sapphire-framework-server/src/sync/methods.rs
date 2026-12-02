@@ -3,19 +3,19 @@
 use std::sync::Arc;
 
 use sapphire_backend::protocol as proto;
-use sapphire_backend::protocol::{SYNC_MAP, SyncMapParams};
 use sapphire_ipc::{Router, RpcError};
 
 use crate::current::Current;
 use crate::handlers::rpc_error;
 
-/// Add `sync.enable`, `sync.disable`, `sync.map` and `sync.status` to `router`.
+/// Add `sync.enable`, `sync.disable`, `sync.status` and `workspace.join` to `router`.
 ///
 /// `current` must have a sync runtime: a server without one does not serve `sync.*`.
 pub fn sync_router(current: Arc<Current>, router: Router) -> Router {
     let enable = Arc::clone(&current);
-    let map = Arc::clone(&current);
+    let join = Arc::clone(&current);
     let disable = Arc::clone(&current);
+    let peers = Arc::clone(&current);
     let status = current;
 
     router
@@ -27,13 +27,13 @@ pub fn sync_router(current: Arc<Current>, router: Router) -> Router {
                     .map_err(|e| RpcError::internal(e.to_string()))
             }
         })
-        .method(SYNC_MAP, move |ctx| {
-            let current = Arc::clone(&map);
+        .method(proto::WORKSPACE_JOIN, move |ctx| {
+            let current = Arc::clone(&join);
             async move {
-                let p: SyncMapParams = serde_json::from_value(ctx.params)
+                let p: proto::WorkspaceJoinParams = serde_json::from_value(ctx.params)
                     .map_err(|e| RpcError::invalid_params(format!("bad parameters: {e}")))?;
                 let workspace_id = current
-                    .map(&p.workspace, &p.dir)
+                    .join(&p.ticket, &p.dir, p.device_name.as_deref(), p.claim)
                     .await
                     .map_err(|e| rpc_error(&e))?;
                 serde_json::to_value(proto::SyncEnableResult { workspace_id })
@@ -45,6 +45,18 @@ pub fn sync_router(current: Arc<Current>, router: Router) -> Router {
             async move {
                 current.disable_sync().await.map_err(|e| rpc_error(&e))?;
                 serde_json::to_value(proto::Ack {}).map_err(|e| RpcError::internal(e.to_string()))
+            }
+        })
+        .method(proto::SYNC_PEERS, move |_| {
+            let current = Arc::clone(&peers);
+            async move {
+                let status = current.status().await;
+                let (Some(runtime), Some(workspace_id)) = (current.sync(), status.workspace_id)
+                else {
+                    return Err(rpc_error(&crate::error::Error::NotSynced));
+                };
+                let peers = runtime.peers(workspace_id).map_err(|e| rpc_error(&e))?;
+                serde_json::to_value(peers).map_err(|e| RpcError::internal(e.to_string()))
             }
         })
         .method(proto::SYNC_STATUS, move |_| {
@@ -78,8 +90,6 @@ impl From<crate::sync::SyncStatus> for proto::SyncStatusResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::SyncRuntime;
-    use crate::sync::testing::StubBridge;
     use crate::test_support;
     use sapphire_ipc::{Client, ClientInfo, Connection, ManagedBy, ServerInfo, serve};
     use sapphire_workspace::{AppContext, AppKind};
@@ -125,7 +135,6 @@ mod tests {
         _env: EnvGuard,
         root: PathBuf,
         client: Client,
-        _stub: StubBridge,
     }
 
     /// [`bare`], with its workspace selected.
@@ -167,13 +176,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".sapphire-syncmethods")).unwrap();
         let root = root.canonicalize().unwrap();
 
-        let (stub, bridge) = StubBridge::start().await;
-        let runtime = Arc::new(SyncRuntime::new(
-            &CTX,
-            bridge,
-            "/bin/true".into(),
-            ManagedBy::Service,
-        ));
+        let runtime = crate::sync::testing::lone_runtime(&CTX, &tmp.path().join("node"));
         let current = Arc::new(crate::current::Current::new(
             &CTX,
             Arc::new(crate::host::WorkspaceHost::new(&CTX)),
@@ -211,7 +214,6 @@ mod tests {
             _env: env,
             root,
             client,
-            _stub: stub,
         }
     }
 
@@ -310,351 +312,5 @@ mod tests {
             .await
             .unwrap();
         assert!(again.sync.enabled);
-    }
-}
-
-#[cfg(test)]
-mod map_tests {
-    use super::*;
-    use crate::sync::SyncRuntime;
-    use crate::sync::testing::StubBridge;
-    use crate::test_support;
-    use sapphire_bridge_api::WorkgroupWorkspaceInfo;
-    use sapphire_ipc::{Client, ClientInfo, Connection, ManagedBy, ServerInfo, serve};
-    use sapphire_workspace::{AppContext, AppKind};
-    use std::ffi::OsString;
-    use std::path::PathBuf;
-
-    static CTX: AppContext = AppContext::new("sapphire-syncmap");
-
-    /// The env vars `CTX.init` reads.
-    const DIR_VARS: [&str; 3] = [
-        "SAPPHIRE_SYNCMAP_CACHE_DIR",
-        "SAPPHIRE_SYNCMAP_DATA_DIR",
-        "SAPPHIRE_SYNCMAP_CONFIG_DIR",
-    ];
-
-    /// Points the context's directories at the test's scratch tree, and restores the
-    /// previous values when dropped — including while unwinding from a panic.
-    struct EnvGuard {
-        previous: [Option<OsString>; 3],
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: `self._lock` still serialises the environment; it is dropped only
-            // after this method returns.
-            for (name, previous) in DIR_VARS.iter().zip(self.previous.iter_mut()) {
-                match previous.take() {
-                    Some(value) => unsafe { std::env::set_var(name, value) },
-                    None => test_support::remove(name),
-                }
-            }
-        }
-    }
-
-    /// A server exposing only the sync namespace, plus a workspace root.
-    struct Fixture {
-        _tmp: tempfile::TempDir,
-        _env: EnvGuard,
-        root: PathBuf,
-        client: Client,
-        stub: StubBridge,
-    }
-
-    async fn fixture() -> Fixture {
-        let lock = test_support::lock();
-        let tmp = tempfile::tempdir().unwrap();
-        let previous = DIR_VARS.map(std::env::var_os);
-        // SAFETY (via `test_support::set`): `lock` serialises every read and write of the
-        // process environment in this test binary, and it is held until `drop` has restored
-        // the old values.
-        for (name, dir) in DIR_VARS
-            .iter()
-            .zip(["cache", "data", "config"].map(|cat| tmp.path().join(cat)))
-        {
-            test_support::set(name, &dir);
-        }
-        let env = EnvGuard {
-            previous,
-            _lock: lock,
-        };
-        CTX.init(AppKind::Server);
-
-        let root = tmp.path().join("ws");
-        std::fs::create_dir_all(root.join(".sapphire-syncmap")).unwrap();
-        let root = root.canonicalize().unwrap();
-
-        let (stub, bridge) = StubBridge::start().await;
-        let runtime = Arc::new(SyncRuntime::new(
-            &CTX,
-            bridge,
-            "/bin/true".into(),
-            ManagedBy::Service,
-        ));
-        let current = Arc::new(crate::current::Current::new(
-            &CTX,
-            Arc::new(crate::host::WorkspaceHost::new(&CTX)),
-            Some(runtime),
-            crate::selection::SelectionFile::at(tmp.path().join("workspace.toml")),
-        ));
-        let router = Arc::new(sync_router(
-            Arc::clone(&current),
-            crate::current::current_methods(current, sapphire_ipc::Router::new()),
-        ));
-
-        let (client_conn, server_conn) = Connection::pair();
-        tokio::spawn(async move {
-            let info = ServerInfo {
-                version: "0.0.0".into(),
-                api: sapphire_backend::protocol::API_VERSION,
-                app_api: None,
-                pid: std::process::id(),
-                managed_by: ManagedBy::Service,
-            };
-            let _ = serve(server_conn, router, "sapphire-syncmap", info).await;
-        });
-        let info = ClientInfo {
-            kind: "cli".into(),
-            version: "0.0.0".into(),
-            api: sapphire_backend::protocol::API_VERSION,
-            app_api: None,
-            pid: std::process::id(),
-        };
-        let (client, _) = Client::handshake(client_conn, "sapphire-syncmap", info)
-            .await
-            .unwrap();
-        Fixture {
-            _tmp: tmp,
-            _env: env,
-            root,
-            client,
-            stub,
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn mapping_by_name_writes_the_map_and_enables_sync() {
-        let f = fixture().await;
-        let id = grain_id::GrainId::random();
-        f.stub.list(WorkgroupWorkspaceInfo {
-            workspace_id: id,
-            app_name: "sapphire-syncmap".into(),
-            name: "notes".into(),
-        });
-
-        let result: proto::SyncEnableResult = f
-            .client
-            .call(
-                proto::SYNC_MAP,
-                proto::SyncMapParams {
-                    workspace: "notes".into(),
-                    dir: f.root.clone(),
-                },
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(result.workspace_id, id, "the mapped workspace's id is used");
-        let map = f
-            .root
-            .join(".sapphire-syncmap")
-            .join(crate::sync::WORKSPACE_MAP_FILE);
-        assert_eq!(
-            std::fs::read_to_string(&map).unwrap().trim(),
-            id.to_string(),
-            "the map names the workspace"
-        );
-
-        let status: proto::SyncStatusResult = f
-            .client
-            .call(proto::SYNC_STATUS, serde_json::json!({}))
-            .await
-            .unwrap();
-        assert!(status.enabled, "mapping enabled sync");
-        assert_eq!(status.workspace_id, Some(id));
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn mapping_makes_the_marker_and_writes_no_config() {
-        let f = fixture().await;
-        let id = grain_id::GrainId::random();
-        f.stub.list(WorkgroupWorkspaceInfo {
-            workspace_id: id,
-            app_name: "sapphire-syncmap".into(),
-            name: "notes".into(),
-        });
-        let dir = f.root.parent().unwrap().join("fresh");
-        std::fs::create_dir(&dir).unwrap();
-
-        let result: proto::SyncEnableResult = f
-            .client
-            .call(
-                proto::SYNC_MAP,
-                proto::SyncMapParams {
-                    workspace: "notes".into(),
-                    dir: dir.clone(),
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.workspace_id, id);
-        let marker = dir.join(".sapphire-syncmap");
-        assert!(marker.is_dir(), "mapping made the marker");
-        assert!(
-            !marker.join("config.toml").exists(),
-            "the workspace's config arrives with the sync (#253)"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn mapping_drops_a_registry_only_config_and_keeps_an_apps() {
-        let f = fixture().await;
-        let id = grain_id::GrainId::random();
-        f.stub.list(WorkgroupWorkspaceInfo {
-            workspace_id: id,
-            app_name: "sapphire-syncmap".into(),
-            name: "notes".into(),
-        });
-        let bare = f.root.parent().unwrap().join("bare");
-        let app = f.root.parent().unwrap().join("app");
-        for (dir, config) in [
-            (&bare, "[workspace.bare]\npath = \"/x\"\n"),
-            (
-                &app,
-                "schema_version = 2\n\n[workspace.app]\npath = \"/x\"\n",
-            ),
-        ] {
-            std::fs::create_dir_all(dir.join(".sapphire-syncmap")).unwrap();
-            std::fs::write(dir.join(".sapphire-syncmap").join("config.toml"), config).unwrap();
-        }
-
-        for dir in [&bare, &app] {
-            let _: proto::SyncEnableResult = f
-                .client
-                .call(
-                    proto::SYNC_MAP,
-                    proto::SyncMapParams {
-                        workspace: "notes".into(),
-                        dir: dir.clone(),
-                    },
-                )
-                .await
-                .unwrap();
-        }
-        assert!(
-            !bare.join(".sapphire-syncmap").join("config.toml").exists(),
-            "a config holding only the registry would win over the workspace's (#253)"
-        );
-        assert!(
-            app.join(".sapphire-syncmap").join("config.toml").exists(),
-            "an application's settings stay"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn mapping_by_id_works_too() {
-        let f = fixture().await;
-        let id = grain_id::GrainId::random();
-        f.stub.list(WorkgroupWorkspaceInfo {
-            workspace_id: id,
-            app_name: "sapphire-syncmap".into(),
-            name: "notes".into(),
-        });
-
-        let result: proto::SyncEnableResult = f
-            .client
-            .call(
-                proto::SYNC_MAP,
-                proto::SyncMapParams {
-                    workspace: id.to_string(),
-                    dir: f.root.clone(),
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.workspace_id, id);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_unknown_workspace_is_an_invalid_parameter() {
-        let f = fixture().await;
-        let err = f
-            .client
-            .call::<_, proto::SyncEnableResult>(
-                proto::SYNC_MAP,
-                proto::SyncMapParams {
-                    workspace: "nowhere".into(),
-                    dir: f.root.clone(),
-                },
-            )
-            .await
-            .unwrap_err();
-        match err {
-            sapphire_ipc::Error::Rpc(e) => {
-                assert_eq!(e.code, sapphire_ipc::codes::INVALID_PARAMS, "{}", e.message);
-            }
-            other => panic!("got {other:?}"),
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn another_applications_workspace_is_refused() {
-        let f = fixture().await;
-        let id = grain_id::GrainId::random();
-        f.stub.list(WorkgroupWorkspaceInfo {
-            workspace_id: id,
-            app_name: "sapphire-journal".into(),
-            name: "notes".into(),
-        });
-
-        let err = f
-            .client
-            .call::<_, proto::SyncEnableResult>(
-                proto::SYNC_MAP,
-                proto::SyncMapParams {
-                    workspace: "notes".into(),
-                    dir: f.root.clone(),
-                },
-            )
-            .await
-            .unwrap_err();
-        match err {
-            sapphire_ipc::Error::Rpc(e) => {
-                assert_eq!(e.code, sapphire_ipc::codes::INVALID_PARAMS, "{}", e.message);
-                assert!(
-                    e.message.contains("sapphire-journal"),
-                    "it names the owning application: {}",
-                    e.message
-                );
-            }
-            other => panic!("got {other:?}"),
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_directory_that_does_not_exist_is_refused() {
-        let f = fixture().await;
-        let plain = f._tmp.path().join("plain");
-        let id = grain_id::GrainId::random();
-        f.stub.list(WorkgroupWorkspaceInfo {
-            workspace_id: id,
-            app_name: "sapphire-syncmap".into(),
-            name: "notes".into(),
-        });
-
-        let err = f
-            .client
-            .call::<_, proto::SyncEnableResult>(
-                proto::SYNC_MAP,
-                proto::SyncMapParams {
-                    workspace: "notes".into(),
-                    dir: plain.clone(),
-                },
-            )
-            .await;
-        assert!(err.is_err(), "mapping needs the directory");
-        assert!(!plain.exists(), "and does not make it");
     }
 }

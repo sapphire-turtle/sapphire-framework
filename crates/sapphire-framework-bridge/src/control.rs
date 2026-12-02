@@ -794,7 +794,7 @@ fn invite(bridge: &Bridge, ctx: RequestCtx) -> Result<InviteResult> {
     let (invite, secret) =
         Invites::load(&bridge.dir.root.join("invites.toml"))?.create(&params.name, ttl)?;
     let ticket = Ticket {
-        workgroup_id: workgroup.id,
+        group_id: workgroup.id,
         node_addr: bridge.transport().ticket_addr()?,
         secret,
         expires_at: invite.expires_at,

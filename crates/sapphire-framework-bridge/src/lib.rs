@@ -53,7 +53,7 @@ pub use dir::{BRIDGE_DIR_ENV, BRIDGE_FORMAT_VERSION, BridgeDir, InstanceLock};
 pub use embed::{EmbedFactory, EmbedProvider};
 pub use embed_settings::EmbedConfig;
 pub use error::{Error, Result};
-pub use hello::{HELLO_ALPN, HelloTiming};
+pub use hello::HelloTiming;
 pub use invite::{DEFAULT_TTL, Invite, Invites, TICKET_PREFIX, Ticket};
 #[cfg(feature = "node")]
 pub use iroh::{IrohTransport, NodeAddr};
@@ -62,12 +62,13 @@ pub use logging::{
     install_console, install_with_limit, tail,
 };
 pub use net::NetConfig;
-pub use pairing::{JoinRequest, JoinResponse, PAIR_ALPN, admit, join as join_pairing};
+pub use pairing::{JoinRequest, JoinResponse, admit, join as join_pairing};
 pub use peer::{BoxedStream, Inbound, PeerStream, PeerTransport, StreamRequest};
 #[cfg(any(test, feature = "test-util"))]
 pub use peer::{LoopbackNetwork, LoopbackTransport};
 pub use relay::{RelayConfig, merge_relays, relays};
 pub use routes::{Route, RouteTable};
+pub use sapphire_framework_net::Protocols;
 pub use status::{PeerStatus, STATUS_INTERVAL, StatusFile, StatusSource, StatusWriter};
 #[cfg(any(test, feature = "test-util"))]
 pub use testing::adopt_workgroup;
@@ -76,6 +77,15 @@ pub use workgroup::{Workgroup, WorkgroupWorkspace};
 
 use crate::control::{Owners, Wakes};
 use crate::data::Tickets;
+
+/// The protocol prefix the bridge speaks: `sapphire/pair/1`, `sapphire/hello/1`,
+/// `sapphire/ws/2`.
+pub const PROTOCOL_PREFIX: &str = "sapphire";
+
+/// The ALPNs of [`PROTOCOL_PREFIX`].
+pub fn protocols() -> Protocols {
+    Protocols::new(PROTOCOL_PREFIX).expect("the bridge's prefix is valid")
+}
 
 /// The switchboard: one control plane, one data plane, and the tables they share.
 ///

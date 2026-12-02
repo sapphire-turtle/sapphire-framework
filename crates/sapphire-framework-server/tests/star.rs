@@ -12,10 +12,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use common::LoopbackNetwork;
 use common::{NODE_A, NODE_B, NODE_C, NODE_S};
 use grain_id::GrainId;
 use sapphire_backend::protocol as proto;
-use sapphire_framework_bridge::LoopbackNetwork;
 
 async fn await_file(host: &common::Host, rel: &str) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -88,7 +88,7 @@ async fn await_session_to(host: &common::Host, peer: GrainId) {
 
 /// The primary device `host`'s bridge reports for its workspace, right now.
 async fn primary(host: &common::Host) -> Option<GrainId> {
-    let peers = host.bridge().peers().await.expect("peers");
+    let peers = host.peers().await;
     peers
         .roles_for(host.workspace_id().await)
         .and_then(|r| r.primary)
@@ -229,7 +229,7 @@ async fn a_workspace_the_top_priority_device_does_not_host_elects_among_its_host
     loop {
         let mut settled = true;
         for host in [&b, &c] {
-            let peers = host.bridge().peers().await.expect("peers");
+            let peers = host.peers().await;
             let roles = peers.roles_for(host.workspace_id().await).cloned();
             let named: Vec<GrainId> = roles
                 .iter()

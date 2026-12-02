@@ -19,6 +19,8 @@ pub mod iroh;
 pub mod net;
 pub mod pairing;
 pub mod peer;
+pub mod protocols;
 pub mod relay;
 
 pub use error::{Error, Result};
+pub use protocols::Protocols;

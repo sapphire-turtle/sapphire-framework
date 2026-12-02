@@ -21,5 +21,5 @@ pub async fn bind_for_workgroup(
     workgroup: Option<&Workgroup>,
 ) -> Result<IrohTransport> {
     let config = crate::relays(net, workgroup)?;
-    Ok(IrohTransport::new(key_path, net, &config).await?)
+    Ok(IrohTransport::new(key_path, &crate::protocols(), net, &config).await?)
 }

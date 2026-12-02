@@ -2,7 +2,7 @@
 
 use grain_id::GrainId;
 use sapphire_backend::protocol as proto;
-use sapphire_bridge_api::WorkspaceRoles;
+use sapphire_backend::protocol::WorkspaceRoles;
 
 /// What this host does about one peer for one workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

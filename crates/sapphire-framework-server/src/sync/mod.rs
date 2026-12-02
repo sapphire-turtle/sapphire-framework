@@ -1,7 +1,7 @@
 //! Replication, from the app server's side.
 //!
-//! One `Replica` per synced workspace, registered with the bridge, driven by announcements
-//! from it and by local edits.
+//! One `Replica` per synced workspace, driven by the streams its members open through this
+//! server's own [`Node`] and by local edits.
 //!
 //! See `docs/superpowers/specs/2026-09-16-process-architecture-design.md` §4.2.
 
@@ -12,11 +12,7 @@ use std::sync::Arc;
 use grain_id::GrainId;
 use sapphire_backend::BackendEvent;
 use sapphire_backend::protocol as proto;
-use sapphire_bridge_api::{
-    IncomingParams, RegisterParams, WorkspaceRegistration, WorkspacesResult,
-};
-use sapphire_bridge_client::BridgeClient;
-use sapphire_ipc::ManagedBy;
+use sapphire_framework_net::peer::BoxedStream;
 use sapphire_sync::{PathUpdate, PauseReason, Replica, ReplicaConfig, ScanOutcome, SystemClock};
 use sapphire_workspace::{AppContext, Workspace};
 use tokio::sync::{Mutex, OnceCell, broadcast, mpsc};
@@ -24,6 +20,7 @@ use tokio::sync::{Mutex, OnceCell, broadcast, mpsc};
 pub mod id;
 mod live;
 mod methods;
+pub mod node;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod topology;
@@ -32,8 +29,9 @@ mod watch;
 pub use id::{SYNC_ID_FILE, WORKSPACE_MAP_FILE, sync_id, sync_id_path};
 pub use live::{DIAL_BACKOFF_MAX, OPEN_TIMEOUT};
 pub use methods::sync_router;
+pub use node::{Accepted, Joined, Node};
 /// What [`SyncRuntime::peers`] answers with.
-pub use sapphire_bridge_api::{PeerInfo, PeersResult};
+pub use sapphire_backend::protocol::{PeerInfo, PeersResult, WorkspaceRoles};
 pub use watch::{DEBOUNCE, Watcher};
 
 use live::{LivePeers, dial_backoff};
@@ -50,15 +48,15 @@ pub struct SyncStatus {
     pub enabled: bool,
     /// Its identity across devices, when it is.
     pub workspace_id: Option<GrainId>,
-    /// How many devices the workgroup has, this host excluded.
+    /// How many devices the workspace has, this one excluded.
     pub peers: usize,
     /// Why replication is paused, if it is — a missing root or marker directory.
     pub paused: Option<String>,
     /// The last failure, if any.
     pub last_error: Option<String>,
-    /// Whether the bridge is reachable. `false` is not an outage: the app server works.
+    /// Whether this server's endpoint is up. `false` is not an outage: the app server works.
     pub bridge_available: bool,
-    /// How the workspace is wired to its peers, by the roles the bridge last reported.
+    /// How the workspace is wired to its peers, by the roles last elected.
     pub topology: proto::Topology,
     /// How far embedding has got, when this host embeds (#188).
     pub embedding: Option<proto::EmbeddingProgress>,
@@ -112,81 +110,6 @@ impl Default for BackfillTiming {
     }
 }
 
-/// How long [`SyncRuntime::keep_connected`] waits before its first retry after the bridge
-/// could not be reached. Each failure doubles it, up to [`RECONNECT_BACKOFF_MAX`].
-pub const RECONNECT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// The longest [`SyncRuntime::keep_connected`] waits between two attempts to reach the
-/// bridge: a bridge that comes up is found within this long.
-pub const RECONNECT_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The wait before reconnection attempt `attempt` (0-based), backing off from `first`.
-fn reconnect_backoff(first: std::time::Duration, attempt: u32) -> std::time::Duration {
-    first
-        .saturating_mul(1u32 << attempt.min(16))
-        .min(RECONNECT_BACKOFF_MAX.max(first))
-}
-
-/// What a connection attempt to the bridge yields.
-type Connecting = std::pin::Pin<
-    Box<dyn std::future::Future<Output = sapphire_ipc::Result<Option<BridgeClient>>> + Send>,
->;
-
-/// How a [`SyncRuntime`] reaches the bridge, on start and whenever it has lost it (#244).
-///
-/// An attempt answers `Ok(None)` when no bridge is running — the runtime then tries again
-/// later — and an error for anything else, such as a bridge of another API version.
-#[derive(Clone)]
-pub struct BridgeConnector(Arc<dyn Fn() -> Connecting + Send + Sync>);
-
-impl BridgeConnector {
-    /// Connect with `connect`.
-    pub fn new<F, Fut>(connect: F) -> BridgeConnector
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = sapphire_ipc::Result<Option<BridgeClient>>>
-            + Send
-            + 'static,
-    {
-        BridgeConnector(Arc::new(move || Box::pin(connect())))
-    }
-
-    /// The host's own bridge, at its standard endpoint, as a client of `kind` at
-    /// `version`.
-    pub fn standard(kind: &'static str, version: &'static str) -> BridgeConnector {
-        BridgeConnector::new(move || async move {
-            match BridgeClient::connect(kind, version).await {
-                Ok(client) => Ok(Some(client)),
-                Err(sapphire_ipc::Error::NotRunning(_)) => Ok(None),
-                Err(err) => Err(err),
-            }
-        })
-    }
-
-    /// The bridge listening at `endpoint`: for a fixture that runs its own.
-    pub fn at(
-        endpoint: sapphire_ipc::Endpoint,
-        kind: &'static str,
-        version: &'static str,
-    ) -> BridgeConnector {
-        BridgeConnector::new(move || {
-            let endpoint = endpoint.clone();
-            async move { BridgeClient::connect_at(&endpoint, kind, version).await }
-        })
-    }
-
-    /// One attempt: `None` when no bridge is running.
-    pub(crate) async fn connect(&self) -> sapphire_ipc::Result<Option<BridgeClient>> {
-        (self.0)().await
-    }
-}
-
-impl std::fmt::Debug for BridgeConnector {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("BridgeConnector")
-    }
-}
-
 /// What [`SyncRuntime::reclaim`] found of a replica `disable` let go of.
 enum Reclaimed {
     /// Still held: here it is.
@@ -204,28 +127,8 @@ const CLOSING_RETRY_DELAY: std::time::Duration = std::time::Duration::from_milli
 /// Replication for one application's workspaces.
 pub struct SyncRuntime {
     ctx: &'static AppContext,
-    /// The bridge connection, while there is one. Swapped when the runtime reconnects
-    /// (#244); [`run`](SyncRuntime::run) follows it.
-    bridge: tokio::sync::watch::Sender<Option<Arc<BridgeClient>>>,
-    /// How to reach the bridge again; `None` for a runtime given one connection to use.
-    connector: Option<BridgeConnector>,
-    /// Woken by [`reconnect_now`](SyncRuntime::reconnect_now): someone wants the bridge
-    /// now, so [`keep_connected`](SyncRuntime::keep_connected) cuts its backoff short.
-    reconnect_now: tokio::sync::Notify,
-    /// Workspaces asked to sync while the bridge was away, with their ids. Enabled once
-    /// it is back.
-    ///
-    /// Also the lock that orders an `enable` against a reconnection: whoever holds it sees
-    /// the bridge slot as the other left it, so a workspace is either enabled now or left
-    /// here for the reconnection to enable — never neither.
-    pending: Mutex<HashMap<PathBuf, GrainId>>,
-    /// The announcements of a connection [`attach`](SyncRuntime::attach) just made,
-    /// subscribed to before it registered: the bridge announces the streams that waited for
-    /// this server as soon as it registers (#244), and a subscription made afterwards by
-    /// [`run`](SyncRuntime::run) would miss them.
-    subscribed: std::sync::Mutex<Option<(Arc<BridgeClient>, broadcast::Receiver<IncomingParams>)>>,
-    exe_path: PathBuf,
-    managed_by: ManagedBy,
+    /// This server on the network: its endpoint, ledgers and elections.
+    node: Arc<Node>,
     synced: Mutex<HashMap<PathBuf, Synced>>,
     /// The replicas [`disable`](SyncRuntime::disable) let go of, by canonical root, for as
     /// long as something else still holds one: a scan, a session or the first dial that
@@ -234,12 +137,6 @@ pub struct SyncRuntime {
     /// takes the open one back instead. [`release`](SyncRuntime::release) puts nothing
     /// here: its store is about to be moved or deleted.
     stopped: std::sync::Mutex<HashMap<PathBuf, std::sync::Weak<Mutex<Replica>>>>,
-    /// This host's device id. Asked of the bridge once, on the first [`enable`], and never
-    /// again: a second registration with an empty workspace list would briefly clear this
-    /// application's routes.
-    ///
-    /// [`enable`]: SyncRuntime::enable
-    device_id: OnceCell<GrainId>,
     /// The file watcher, once [`watch_changes`] has started it.
     ///
     /// The runtime owns it because the spec puts it here: the sync runtime is a watcher and
@@ -284,14 +181,8 @@ pub struct SyncRuntime {
     /// workspace, and the two storm rules are per-workspace rules. A root that is not
     /// synced has none, so a dial or a push for it is a no-op rather than an error.
     live: Mutex<HashMap<PathBuf, Arc<LivePeers>>>,
-    /// The bridge's last answer to `peers`, roles included. The inbound guard and
-    /// [`is_primary`](SyncRuntime::is_primary) read it rather than asking again.
-    last_peers: Mutex<Option<PeersResult>>,
-    /// How long a dial waits for the bridge to open a stream; [`OPEN_TIMEOUT`] by default.
+    /// How long a dial waits for a stream to open; [`OPEN_TIMEOUT`] by default.
     open_timeout: std::time::Duration,
-    /// The first wait of [`keep_connected`](SyncRuntime::keep_connected)'s backoff;
-    /// [`RECONNECT_BACKOFF`] but for tests.
-    reconnect_first: std::time::Duration,
     /// The first dials [`enable`](SyncRuntime::enable) leaves running. Each pins the
     /// runtime, so [`stop_dials`](SyncRuntime::stop_dials) ends them with the server.
     first_dials: std::sync::Mutex<tokio::task::JoinSet<()>>,
@@ -303,60 +194,13 @@ pub struct SyncRuntime {
 }
 
 impl SyncRuntime {
-    /// A runtime for `ctx`'s application, syncing through `bridge`.
-    ///
-    /// It has no way to reach the bridge again: when the connection closes, sync stops until
-    /// the runtime is given a [`connector`](Self::with_connector).
-    pub fn new(
-        ctx: &'static AppContext,
-        bridge: Arc<BridgeClient>,
-        exe_path: PathBuf,
-        managed_by: ManagedBy,
-    ) -> SyncRuntime {
-        SyncRuntime::build(ctx, Some(bridge), None, exe_path, managed_by)
-    }
-
-    /// A runtime for `ctx`'s application that reaches the bridge with `connector`, and again
-    /// whenever it loses it (#244).
-    ///
-    /// Not connected yet: [`connect`](Self::connect) makes the first attempt, and
-    /// [`keep_connected`](Self::keep_connected) the rest. [`AppServer::run`] does both.
-    ///
-    /// [`AppServer::run`]: crate::AppServer::run
-    pub fn connecting(
-        ctx: &'static AppContext,
-        connector: BridgeConnector,
-        exe_path: PathBuf,
-        managed_by: ManagedBy,
-    ) -> SyncRuntime {
-        SyncRuntime::build(ctx, None, Some(connector), exe_path, managed_by)
-    }
-
-    /// Reach the bridge again with `connector` once the connection closes.
-    pub fn with_connector(mut self, connector: BridgeConnector) -> SyncRuntime {
-        self.connector = Some(connector);
-        self
-    }
-
-    fn build(
-        ctx: &'static AppContext,
-        bridge: Option<Arc<BridgeClient>>,
-        connector: Option<BridgeConnector>,
-        exe_path: PathBuf,
-        managed_by: ManagedBy,
-    ) -> SyncRuntime {
+    /// A runtime for `ctx`'s application, syncing through `node`.
+    pub fn new(ctx: &'static AppContext, node: Arc<Node>) -> SyncRuntime {
         SyncRuntime {
             ctx,
-            bridge: tokio::sync::watch::Sender::new(bridge),
-            connector,
-            reconnect_now: tokio::sync::Notify::new(),
-            pending: Mutex::new(HashMap::new()),
-            subscribed: std::sync::Mutex::new(None),
-            exe_path,
-            managed_by,
+            node,
             synced: Mutex::new(HashMap::new()),
             stopped: std::sync::Mutex::new(HashMap::new()),
-            device_id: OnceCell::new(),
             watcher: OnceCell::new(),
             host: OnceCell::new(),
             settings: std::sync::Mutex::new(None),
@@ -367,44 +211,15 @@ impl SyncRuntime {
             backfill: std::sync::Mutex::new(BackfillTiming::default()),
             bridge_endpoint: None,
             live: Mutex::new(HashMap::new()),
-            last_peers: Mutex::new(None),
             open_timeout: OPEN_TIMEOUT,
-            reconnect_first: RECONNECT_BACKOFF,
             first_dials: std::sync::Mutex::new(tokio::task::JoinSet::new()),
             background: std::sync::Mutex::new(tokio::task::JoinSet::new()),
         }
     }
 
-    /// The bridge, while connected.
-    fn bridge(&self) -> Result<Arc<BridgeClient>> {
-        match &*self.bridge.borrow() {
-            Some(bridge) if !bridge.is_closed() => Ok(Arc::clone(bridge)),
-            _ => Err(Error::BridgeDisconnected),
-        }
-    }
-
-    /// Whether the runtime has a live connection to the bridge.
-    pub fn is_connected(&self) -> bool {
-        self.bridge().is_ok()
-    }
-
-    /// The bridge connection, while there is an open one: what the relay forwards over.
-    pub(crate) fn connected_bridge(&self) -> Option<Arc<BridgeClient>> {
-        self.bridge().ok()
-    }
-
-    /// Have [`keep_connected`](Self::keep_connected) try the bridge now rather than when its
-    /// backoff next ends, and start its backoff over: for the relay, whose client may just
-    /// have started the bridge. A no-op while connected, bar one early attempt after the
-    /// next loss, which makes one at once anyway.
-    pub(crate) fn reconnect_now(&self) {
-        self.reconnect_now.notify_one();
-    }
-
-    /// The bridge slot, followed: changes each time the runtime connects or loses the
-    /// connection.
-    pub(crate) fn bridge_changes(&self) -> tokio::sync::watch::Receiver<Option<Arc<BridgeClient>>> {
-        self.bridge.subscribe()
+    /// This server on the network.
+    pub fn node(&self) -> &Arc<Node> {
+        &self.node
     }
 
     /// Run `task` in the background, tracked so the server's shutdown ends it.
@@ -419,14 +234,6 @@ impl SyncRuntime {
     /// for tests, which cannot wait that long for a peer that never answers.
     pub fn with_open_timeout(mut self, timeout: std::time::Duration) -> SyncRuntime {
         self.open_timeout = timeout;
-        self
-    }
-
-    /// Back off from `first` rather than [`RECONNECT_BACKOFF`] while the bridge cannot be
-    /// reached: for tests of a backoff that has grown long, which cannot wait for it to.
-    #[cfg(test)]
-    pub(crate) fn with_reconnect_backoff(mut self, first: std::time::Duration) -> SyncRuntime {
-        self.reconnect_first = first;
         self
     }
 
@@ -487,17 +294,6 @@ impl SyncRuntime {
         let watch_key = key.clone();
         let workspace_id = sync_id(self.ctx.app_name, &key)?;
 
-        // Without a bridge there is no device id to open the replica with, and nobody to
-        // register with: keep the workspace for the reconnection to enable (#244).
-        {
-            let mut pending = self.pending.lock().await;
-            if self.bridge().is_err() {
-                pending.insert(key, workspace_id);
-                return Err(Error::BridgeDisconnected);
-            }
-            pending.remove(&key);
-        }
-
         // The map stays locked across opening the replica, so two simultaneous `enable`s for
         // one root cannot both open it — the store is a redb database, and it is opened once.
         {
@@ -510,7 +306,9 @@ impl SyncRuntime {
             let replica = match self.reclaim(&key) {
                 Reclaimed::Open(replica) => replica,
                 reclaimed => {
-                    let device_id = self.device_id().await?;
+                    // This device's record in the workspace's ledger, made when it is the
+                    // first device; refused when the ledger has others but not this one.
+                    let device_id = self.node.admit(workspace_id, &key)?.id;
                     let state_dir = self.state_dir(&key)?;
                     std::fs::create_dir_all(&state_dir).map_err(Error::Io)?;
                     let config =
@@ -557,10 +355,6 @@ impl SyncRuntime {
         {
             tracing::warn!(root = %watch_key.display(), "could not watch: {err}");
         }
-
-        // Register only once the replica is open, so a registration never names a workspace
-        // that cannot serve a session.
-        self.reregister().await?;
 
         // Dial now, so enabling a workspace converges it rather than waiting for the next
         // local edit to trigger a session. This is what catches a host up when it returns:
@@ -641,12 +435,11 @@ impl SyncRuntime {
     }
 
     /// Stop syncing `root`, handing back its replica — `None` when it was not synced — and
-    /// how telling the bridge went.
+    /// how leaving its membership went.
     async fn stop(&self, root: &Path) -> (Option<Arc<Mutex<Replica>>>, Result<()>) {
         // A root that no longer exists cannot be canonicalized, but the keys of `synced` are
         // canonical already, so the path as given (a registry root) still names the entry.
         let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        self.pending.lock().await.remove(&key);
         let removed = self.synced.lock().await.remove(&key);
         if removed.is_some()
             && let Some(watcher) = self.watcher.get()
@@ -661,133 +454,19 @@ impl SyncRuntime {
         let Some(removed) = removed else {
             return (None, Ok(()));
         };
-        let unregistered = async {
-            // A bridge that is gone has forgotten this server's registrations already, and
-            // the reconnection registers only what is still synced.
-            let Ok(bridge) = self.bridge() else {
-                return Ok(());
-            };
-            bridge
-                .unregister(removed.workspace_id)
-                .await
-                .map_err(|e| Error::Bridge(e.to_string()))?;
-            self.reregister().await
-        }
-        .await;
+        self.node.leave(removed.workspace_id);
+        let unregistered = Ok(());
         (Some(removed.replica), unregistered)
-    }
-
-    /// The workspaces the workgroup knows about.
-    ///
-    /// Read straight from the bridge, so it reflects every device's registrations. The
-    /// bridge being down is not an empty answer — that would read as "nothing to map" — so
-    /// it is an error, and `sync.map` reports it.
-    pub async fn workspaces(&self) -> Result<WorkspacesResult> {
-        self.bridge()?
-            .workspaces()
-            .await
-            .map_err(|e| Error::Bridge(e.to_string()))
-    }
-
-    /// Place a workgroup workspace at a directory of this host: write its identity and
-    /// map there, returning the canonical root. [`Current::map`](crate::Current::map)
-    /// then selects it and syncs it.
-    ///
-    /// `selector` is the workspace's name or id, as [`workspaces`] lists it; `dir` must
-    /// exist. Its marker is made when it has none, and nothing else: the marker's
-    /// `config.toml` is the application's, and arrives with the first sync — a local one
-    /// written first would meet it as a conflict (#253).
-    ///
-    /// [`workspaces`]: SyncRuntime::workspaces
-    pub async fn place(&self, selector: &str, dir: &Path) -> Result<PathBuf> {
-        let workgroup = self.workspaces().await?;
-        let wanted = workgroup
-            .workspaces
-            .iter()
-            // A name is the user-facing handle; the id is the exact one. Two workspaces
-            // may not share a name, so a name names at most one.
-            .find(|w| w.name == selector || w.workspace_id.to_string() == selector)
-            .ok_or_else(|| Error::UnknownWorkspaceName(selector.to_owned()))?;
-
-        // Refuse another application's workspace: this server syncs its own application's
-        // workspaces, and `Workspace::from_root` would later refuse the directory anyway.
-        if wanted.app_name != self.ctx.app_name {
-            return Err(Error::WrongApp {
-                name: wanted.name.clone(),
-                app_name: wanted.app_name.clone(),
-            });
-        }
-
-        let root = dir.canonicalize().map_err(Error::Io)?;
-        let marker = root.join(format!(".{}", self.ctx.app_name));
-        if !marker.is_dir() {
-            std::fs::create_dir(&marker).map_err(Error::Io)?;
-        }
-        let workspace = Workspace::from_root(self.ctx, &root)?;
-        if workspace.root != root {
-            return Err(Error::UnknownWorkspace(root, self.ctx.app_name));
-        }
-
-        // A directory already syncing under another identity is not remapped: the sync id
-        // is a device's word that it is the same workspace, and rewriting it silently
-        // would make two hosts disagree about what they share.
-        {
-            let synced = self.synced.lock().await;
-            if let Some(entry) = synced.get(&root)
-                && entry.workspace_id != wanted.workspace_id
-            {
-                return Err(Error::SyncId(format!(
-                    "{} already syncs as {}, not {}",
-                    root.display(),
-                    entry.workspace_id,
-                    wanted.workspace_id
-                )));
-            }
-        }
-
-        // The identity arrives from the workgroup, not from this host: two hosts that map
-        // the same workspace must sync as one, so the id is the one the workgroup lists,
-        // written before `enable` reads it. A different id already on disk is refused
-        // above; an absent one is written here.
-        let marker = workspace.marker_dir();
-        let id_path = marker.join(crate::sync::id::SYNC_ID_FILE);
-        match std::fs::read_to_string(&id_path) {
-            Ok(existing) if existing.trim() != wanted.workspace_id.to_string() => {
-                return Err(Error::SyncId(format!(
-                    "{} already holds identity {}, not {}",
-                    root.display(),
-                    existing.trim(),
-                    wanted.workspace_id
-                )));
-            }
-            Err(_) => {
-                std::fs::write(&id_path, format!("{}\n", wanted.workspace_id))
-                    .map_err(Error::Io)?;
-            }
-            Ok(_) => {}
-        }
-
-        // The map is what tells this application, on a later start, which workgroup
-        // workspace a directory is.
-        let map_path = root
-            .join(format!(".{}", self.ctx.app_name))
-            .join(WORKSPACE_MAP_FILE);
-        let workspace_id = wanted.workspace_id.to_string();
-        std::fs::write(&map_path, format!("{workspace_id}\n")).map_err(Error::Io)?;
-        Ok(root)
     }
 
     /// What `sync.status` answers with.
     pub async fn status(&self, root: &Path) -> SyncStatus {
-        let bridge = self.bridge().ok();
-        let bridge_available = match &bridge {
-            Some(bridge) => bridge.status().await.is_ok(),
-            None => false,
+        let bridge_available = true;
+        let workspace_id = match root.canonicalize() {
+            Ok(key) => self.synced.lock().await.get(&key).map(|e| e.workspace_id),
+            Err(_) => None,
         };
-        let answer = match &bridge {
-            Some(_) => self.peers().await.ok(),
-            None => None,
-        };
+        let answer = workspace_id.and_then(|ws| self.node.peers(ws).ok());
         let peers = answer
             .as_ref()
             .map_or(0, |p| p.peers.len().saturating_sub(1));
@@ -841,24 +520,18 @@ impl SyncRuntime {
                     ..base
                 }
             }
-            None => {
-                drop(synced);
-                // Asked to sync while the bridge was away: it is enabled, waiting for the
-                // bridge, and `bridge_available` says why nothing moves.
-                let waiting = self.pending.lock().await.get(&key).copied();
-                SyncStatus {
-                    enabled: waiting.is_some(),
-                    workspace_id: waiting,
-                    peers,
-                    paused: None,
-                    last_error: None,
-                    bridge_available,
-                    topology: proto::Topology::Mesh,
-                    embedding: None,
-                    pending_delivery: false,
-                    acknowledging_peers: 0,
-                }
-            }
+            None => SyncStatus {
+                enabled: false,
+                workspace_id: None,
+                peers,
+                paused: None,
+                last_error: None,
+                bridge_available,
+                topology: proto::Topology::Mesh,
+                embedding: None,
+                pending_delivery: false,
+                acknowledging_peers: 0,
+            },
         }
     }
 
@@ -1049,7 +722,7 @@ impl SyncRuntime {
         if state.embedder().is_none() {
             return;
         }
-        let primary = self.is_primary(workspace_id).await;
+        let primary = self.is_primary(workspace_id);
         // The replica's view, read once: which content each path has, and which of those
         // versions this replica wrote.
         let grace_ms = self.backfill_timing().grace.as_millis() as u64;
@@ -1127,8 +800,8 @@ impl SyncRuntime {
                 None => return Ok(()),
             }
         };
-        let peers = self.peers().await?;
-        let me = self.device_id().await?;
+        let peers = self.peers(workspace_id)?;
+        let me = self.node.me(workspace_id).ok_or(Error::NotSynced)?;
 
         // The same direction rule the dial loop follows: a host only dials peers with a
         // greater device id. Dialling the other way from here would reintroduce the
@@ -1204,106 +877,43 @@ impl SyncRuntime {
             })
     }
 
-    /// Ask the bridge for a stream to `device`, giving up after `open_timeout`.
-    async fn open_stream(
-        &self,
-        workspace_id: GrainId,
-        device: GrainId,
-    ) -> Result<sapphire_ipc::RawStream> {
-        match tokio::time::timeout(
-            self.open_timeout,
-            self.bridge()?.open_stream(workspace_id, device),
-        )
-        .await
-        {
-            Ok(opened) => Ok(opened?),
-            Err(_) => Err(Error::Bridge(format!(
+    /// Open a stream to `device`, giving up after `open_timeout`.
+    async fn open_stream(&self, workspace_id: GrainId, device: GrainId) -> Result<BoxedStream> {
+        match tokio::time::timeout(self.open_timeout, self.node.open(workspace_id, device)).await {
+            Ok(opened) => opened,
+            Err(_) => Err(Error::Peer(sapphire_framework_net::Error::Peer(format!(
                 "no stream to {device} within {} s; it may be offline",
                 self.open_timeout.as_secs_f32()
-            ))),
+            )))),
         }
     }
 
-    /// Answer the bridge's announcements, following the connection across reconnections
-    /// (#244). Runs until the task is aborted.
+    /// Answer the streams members open to this server, until the node stops. Runs until
+    /// the task is aborted.
     pub async fn run(self: Arc<Self>) -> Result<()> {
-        let mut slot = self.bridge.subscribe();
-        loop {
-            let bridge = slot.borrow_and_update().clone();
-            match bridge {
-                Some(bridge) if !bridge.is_closed() => self.answer(&bridge, &mut slot).await,
-                // Wait for a connection. The runtime holds the sender, so this never ends.
-                _ => {
-                    if slot.changed().await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-    }
-
-    /// Answer `bridge`'s announcements until it closes or another connection replaces it.
-    async fn answer(
-        self: &Arc<Self>,
-        bridge: &Arc<BridgeClient>,
-        slot: &mut tokio::sync::watch::Receiver<Option<Arc<BridgeClient>>>,
-    ) {
-        let early = self
-            .subscribed
-            .lock()
-            .expect("subscribed")
-            .take_if(|(b, _)| Arc::ptr_eq(b, bridge));
-        let mut incoming = match early {
-            Some((_, incoming)) => incoming,
-            None => bridge.incoming(),
-        };
-        loop {
-            let received = tokio::select! {
-                received = incoming.recv() => received,
-                () = bridge.closed() => return,
-                _ = slot.changed() => return,
-            };
-            let announcement = match received {
-                Ok(a) => a,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!(missed = n, "fell behind on bridge announcements");
-                    continue;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            };
-
+        while let Some(accepted) = self.node.accept().await {
+            let Accepted {
+                workspace_id,
+                device: peer,
+                stream,
+            } = accepted;
             let found = {
                 let synced = self.synced.lock().await;
                 synced
                     .iter()
-                    .find(|(_, s)| s.workspace_id == announcement.workspace_id)
+                    .find(|(_, s)| s.workspace_id == workspace_id)
                     .map(|(root, s)| (root.clone(), Arc::clone(&s.replica)))
             };
             // `replica` is still what the accepted session shares, and `root` is where its
             // files and its index live.
             let Some((root, replica)) = found else {
-                // The bridge routed to us for a workspace we no longer hold. Not fatal:
-                // ignore it and let the ticket expire.
-                tracing::debug!(
-                    workspace = %announcement.workspace_id,
-                    "an announcement for a workspace this server does not hold"
-                );
+                // Disabled between the node authorizing it and here: hang up.
+                tracing::debug!(workspace = %workspace_id, "a stream for a workspace this server no longer syncs");
                 continue;
             };
-
-            let bridge = Arc::clone(bridge);
-            let workspace_id = announcement.workspace_id;
-            let peer = announcement.peer_device_id;
-            let driver = Arc::clone(self);
+            let driver = Arc::clone(&self);
             self.spawn_background(async move {
-                let stream = match bridge.accept_stream(announcement.ticket).await {
-                    Ok(stream) => stream,
-                    Err(err) => {
-                        tracing::warn!("could not claim an announced stream: {err}");
-                        return;
-                    }
-                };
-                if driver.should_skip(workspace_id, peer).await {
+                if driver.should_skip(workspace_id, peer) {
                     tracing::debug!(%peer, "dropped an inbound session: both ends are outside this workspace's star");
                     return;
                 }
@@ -1345,116 +955,22 @@ impl SyncRuntime {
                 driver.spawn_reader(table, updates, key, peer);
             });
         }
-    }
-
-    /// Make the first attempt to reach the bridge, when the runtime has a
-    /// [`BridgeConnector`] and is not connected yet.
-    ///
-    /// No bridge running is not an error: the server serves without sync, and
-    /// [`keep_connected`](Self::keep_connected) picks the bridge up once it starts. Any
-    /// other failure — a bridge of another API version, say — is, and stops the start.
-    pub async fn connect(self: &Arc<Self>) -> Result<()> {
-        let Some(connector) = &self.connector else {
-            return Ok(());
-        };
-        if self.is_connected() {
-            return Ok(());
-        }
-        match connector.connect().await? {
-            Some(client) => self.attach(client).await,
-            None => tracing::warn!(
-                "no sapphire-bridge is running; serving without sync until it starts"
-            ),
-        }
         Ok(())
-    }
-
-    /// Stay connected to the bridge: wait for the connection to close, then reach the
-    /// bridge again with the runtime's [`BridgeConnector`], backing off from
-    /// [`RECONNECT_BACKOFF`] to [`RECONNECT_BACKOFF_MAX`] while it cannot (#244).
-    /// [`reconnect_now`](Self::reconnect_now) ends a wait early and starts the backoff over.
-    ///
-    /// Runs until the task is aborted, which is what the app server's shutdown does with
-    /// it. Without a connector it only marks the runtime disconnected once the connection
-    /// closes, and returns.
-    pub async fn keep_connected(self: Arc<Self>) {
-        let mut attempt = 0;
-        // Whether this outage's failure has been logged at warn: once per outage, however
-        // often `reconnect_now` starts the backoff over.
-        let mut warned = false;
-        loop {
-            if let Ok(bridge) = self.bridge() {
-                bridge.closed().await;
-                tracing::warn!("lost the connection to sapphire-bridge; reconnecting");
-                self.bridge.send_if_modified(|slot| {
-                    let same = slot.as_ref().is_some_and(|b| Arc::ptr_eq(b, &bridge));
-                    if same {
-                        *slot = None;
-                    }
-                    same
-                });
-                attempt = 0;
-                warned = false;
-                continue;
-            }
-            let Some(connector) = &self.connector else {
-                return;
-            };
-            match connector.connect().await {
-                Ok(Some(client)) => {
-                    tracing::info!("connected to sapphire-bridge");
-                    self.attach(client).await;
-                    attempt = 0;
-                    warned = false;
-                    continue;
-                }
-                Ok(None) => tracing::debug!("no sapphire-bridge is running yet"),
-                // Logged once per outage, not once per attempt.
-                Err(err) if !warned => {
-                    tracing::warn!("could not connect to sapphire-bridge: {err}");
-                    warned = true;
-                }
-                Err(err) => tracing::debug!("could not connect to sapphire-bridge: {err}"),
-            }
-            tokio::select! {
-                () = tokio::time::sleep(reconnect_backoff(self.reconnect_first, attempt)) => {
-                    attempt = attempt.saturating_add(1);
-                }
-                () = self.reconnect_now.notified() => attempt = 0,
-            }
-        }
-    }
-
-    /// Start using `client`, and bring the bridge up to date: it knows nothing of this
-    /// server yet, whether it has just started or this server has.
-    async fn attach(self: &Arc<Self>, client: BridgeClient) {
-        // Swapped under the pending lock, so an `enable` racing this either sees the new
-        // connection or leaves its workspace for the drain below.
-        let client = Arc::new(client);
-        *self.subscribed.lock().expect("subscribed") =
-            Some((Arc::clone(&client), client.incoming()));
-        let waiting = {
-            let mut pending = self.pending.lock().await;
-            self.bridge.send_replace(Some(client));
-            std::mem::take(&mut *pending)
-        };
-        // What was synced before the connection was lost.
-        if !self.synced.lock().await.is_empty()
-            && let Err(err) = self.reregister().await
-        {
-            tracing::warn!("could not register with sapphire-bridge: {err}");
-        }
-        // What was asked for while it was away. `enable` registers and dials each one.
-        for root in waiting.into_keys() {
-            if let Err(err) = self.enable(&root).await {
-                tracing::warn!(root = %root.display(), "could not start sync: {err}");
-            }
-        }
     }
 
     /// Every synced root, for the watcher.
     pub async fn roots(&self) -> Vec<PathBuf> {
         self.synced.lock().await.keys().cloned().collect()
+    }
+
+    /// The paths the replica of `root` has recorded, in order: empty for a root not
+    /// synced. For diagnostics and tests that must tell "scanned" from "on disk".
+    pub async fn recorded_paths(&self, root: &Path) -> Vec<String> {
+        let Ok(replica) = self.replica_of(root).await else {
+            return Vec::new();
+        };
+        let states = replica.lock().await.states().unwrap_or_default();
+        states.into_iter().map(|(path, _)| path).collect()
     }
 
     /// The live session table for `root`, if this runtime syncs it.
@@ -1472,12 +988,10 @@ impl SyncRuntime {
     /// the workspace is ours at all, then `live` to get or make its table.
     async fn live_peers_or_create(&self, root: &Path) -> Option<(PathBuf, Arc<LivePeers>)> {
         let key = root.canonicalize().ok()?;
-        if !self.synced.lock().await.contains_key(&key) {
-            return None;
-        }
-        // A table is built by whoever walks the workspace first, and it needs this host's
-        // device id — the tie-break between two simultaneous streams is decided from it.
-        let me = self.device_id().await.ok()?;
+        let workspace_id = self.synced.lock().await.get(&key)?.workspace_id;
+        // A table is built by whoever walks the workspace first, and it needs this device's
+        // id — the tie-break between two simultaneous streams is decided from it.
+        let me = self.node.me(workspace_id)?;
         let mut live = self.live.lock().await;
         let peers = Arc::clone(
             live.entry(key.clone())
@@ -1590,22 +1104,6 @@ impl SyncRuntime {
             if roots.is_empty() {
                 continue;
             }
-            let peers = match self.peers().await {
-                Ok(peers) => peers,
-                // The bridge is down or has no workgroup: nothing to dial, and the next walk
-                // asks again. Not an error for the caller — the app server is still serving.
-                Err(err) => {
-                    tracing::debug!("no peers to dial: {err}");
-                    continue;
-                }
-            };
-            let me = match self.device_id().await {
-                Ok(me) => me,
-                Err(err) => {
-                    tracing::warn!("no device id, so nobody to dial: {err}");
-                    continue;
-                }
-            };
             // A host that has just become a workspace's primary device owes it the vectors
             // nobody else computes (#187): files that arrived before the election settled
             // would otherwise wait for the next change.
@@ -1623,9 +1121,7 @@ impl SyncRuntime {
                 last_backfill = std::time::Instant::now();
             }
             for (root, workspace_id) in ids {
-                let primary = peers
-                    .roles_for(workspace_id)
-                    .is_some_and(|r| r.primary == Some(me));
+                let primary = self.is_primary(workspace_id);
                 if !primary {
                     primary_of.remove(&workspace_id);
                 } else if primary_of.insert(workspace_id) || backfill_due {
@@ -1651,6 +1147,10 @@ impl SyncRuntime {
                         Some(entry) => entry.workspace_id,
                         None => continue,
                     }
+                };
+                let (peers, me) = match (self.peers(workspace_id), self.node.me(workspace_id)) {
+                    (Ok(peers), Some(me)) => (peers, me),
+                    _ => continue,
                 };
                 let roles = peers.roles_for(workspace_id);
                 // Entering a star closes what it no longer needs. The hubs carry it all —
@@ -1731,7 +1231,7 @@ impl SyncRuntime {
     /// half-open or refused stream is not stored; the dialer retries it with backoff.
     async fn adopt_live_session(
         self: &Arc<Self>,
-        stream: sapphire_ipc::RawStream,
+        stream: BoxedStream,
         root: &Path,
         device: GrainId,
         workspace_id: GrainId,
@@ -1873,13 +1373,11 @@ impl SyncRuntime {
             }
             entry.delivered_through = own;
         }
-        let device_name = self
-            .last_peers
-            .lock()
-            .await
-            .as_ref()
-            .and_then(|answer| answer.peers.iter().find(|p| p.device_id == device))
-            .map_or_else(|| device.to_string(), |peer| peer.name.clone());
+        let workspace_id = self.synced.lock().await.get(key).map(|e| e.workspace_id);
+        let device_name = workspace_id
+            .and_then(|ws| self.node.peers(ws).ok())
+            .and_then(|answer| answer.peers.into_iter().find(|p| p.device_id == device))
+            .map_or_else(|| device.to_string(), |peer| peer.name);
         tracing::info!(root = %key.display(), peer = %device_name, "local edits delivered");
         if let Some(host) = self.host.get() {
             host.emit(
@@ -1955,101 +1453,32 @@ impl SyncRuntime {
         Ok(())
     }
 
-    /// Tell the bridge the complete current set. A registration is not a delta.
-    async fn reregister(&self) -> Result<()> {
-        let workspaces: Vec<WorkspaceRegistration> = {
-            let synced = self.synced.lock().await;
-            synced
-                .iter()
-                .map(|(root, entry)| WorkspaceRegistration {
-                    workspace_id: entry.workspace_id,
-                    root: root.clone(),
-                })
-                .collect()
-        };
-        self.bridge()?
-            .register(RegisterParams {
-                app_name: self.ctx.app_name.to_owned(),
-                exe_path: self.exe_path.clone(),
-                managed_by: wire_managed_by(self.managed_by),
-                workspaces,
-            })
-            .await
-            .map_err(|e| Error::Bridge(e.to_string()))?;
-        Ok(())
-    }
-
-    /// Whether the last roles the bridge reported say this pair does not link.
-    ///
-    /// Reads the cached device id only: asking the bridge here would register with an empty
-    /// workspace list, racing `enable`'s registration. `false` (accept) when it is unknown.
-    async fn should_skip(&self, workspace_id: GrainId, peer: GrainId) -> bool {
-        let Some(&me) = self.device_id.get() else {
+    /// Whether the roles last elected say this pair does not link.
+    fn should_skip(&self, workspace_id: GrainId, peer: GrainId) -> bool {
+        let Some(me) = self.node.me(workspace_id) else {
             return false;
         };
-        let cached = self.last_peers.lock().await;
-        let roles = cached.as_ref().and_then(|p| p.roles_for(workspace_id));
-        topology::link(me, peer, roles) == topology::Link::Skip
+        let roles = self.node.roles(workspace_id);
+        topology::link(me, peer, roles.as_ref()) == topology::Link::Skip
     }
 
-    /// Whether this host is `workspace_id`'s primary device, by the last roles the
-    /// bridge reported. `false` when the bridge has not answered yet, or when this host's
-    /// device id is not known yet (no workspace was enabled). Reads the cached id only:
-    /// asking the bridge here would register with an empty workspace list, racing
-    /// `enable`'s registration.
-    pub async fn is_primary(&self, workspace_id: GrainId) -> bool {
-        let Some(&me) = self.device_id.get() else {
-            return false;
-        };
-        let cached = self.last_peers.lock().await;
-        cached
-            .as_ref()
-            .and_then(|p| p.roles_for(workspace_id))
-            .is_some_and(|r| r.primary == Some(me))
-    }
-
-    /// This host's device id, once the bridge has told it (#250).
-    ///
-    /// `None` until this runtime first registered — no workspace was enabled yet, or the
-    /// bridge was not connected when one was. Never asks the bridge: a registration made
-    /// only to learn the id would carry an empty workspace list, and briefly clear this
-    /// application's routes.
-    pub fn this_device(&self) -> Option<GrainId> {
-        self.device_id.get().copied()
-    }
-
-    /// The workgroup's devices, this host's included, and the roles the bridge assigns per
-    /// workspace (#250). Asked of the bridge each time; [`is_primary`](Self::is_primary)
-    /// reads the answer afterwards.
-    ///
-    /// [`Error::BridgeDisconnected`] while there is no connection to the bridge.
-    pub async fn peers(&self) -> Result<PeersResult> {
-        let peers = self
-            .bridge()?
-            .peers()
-            .await
-            .map_err(|e| Error::Bridge(e.to_string()))?;
-        *self.last_peers.lock().await = Some(peers.clone());
-        Ok(peers)
-    }
-
-    /// This host's device id, asked of the bridge once.
-    async fn device_id(&self) -> Result<GrainId> {
-        if let Some(id) = self.device_id.get() {
-            return Ok(*id);
+    /// Whether this device is `workspace_id`'s primary device, by the roles last elected.
+    /// `false` for a workspace not synced here, or before anyone was elected.
+    pub fn is_primary(&self, workspace_id: GrainId) -> bool {
+        match (self.node.me(workspace_id), self.node.roles(workspace_id)) {
+            (Some(me), Some(roles)) => roles.primary == Some(me),
+            _ => false,
         }
-        let result = self
-            .bridge()?
-            .register(RegisterParams {
-                app_name: self.ctx.app_name.to_owned(),
-                exe_path: self.exe_path.clone(),
-                managed_by: wire_managed_by(self.managed_by),
-                workspaces: Vec::new(),
-            })
-            .await
-            .map_err(|e| Error::Bridge(e.to_string()))?;
-        let _ = self.device_id.set(result.device_id);
-        Ok(result.device_id)
+    }
+
+    /// This device's id in `workspace_id`'s ledger, while it syncs it.
+    pub fn this_device(&self, workspace_id: GrainId) -> Option<GrainId> {
+        self.node.me(workspace_id)
+    }
+
+    /// The devices of `workspace_id`, this one included, and the roles elected among them.
+    pub fn peers(&self, workspace_id: GrainId) -> Result<PeersResult> {
+        self.node.peers(workspace_id)
     }
 
     /// `<workspace cache dir>/sync/`.
@@ -2080,19 +1509,12 @@ async fn join_all(mut dials: Vec<Dial<'_>>) {
     .await
 }
 
-/// The bridge API's copy of how this server was started, for [`RegisterParams`].
-fn wire_managed_by(managed_by: ManagedBy) -> sapphire_bridge_api::ManagedBy {
-    match managed_by {
-        ManagedBy::Service => sapphire_bridge_api::ManagedBy::Service,
-        ManagedBy::Spawned => sapphire_bridge_api::ManagedBy::Spawned,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::testing::StubBridge;
+    use crate::sync::testing::HangingTransport;
     use crate::test_support;
+    use sapphire_framework_net::peer::LoopbackNetwork;
     use sapphire_workspace::AppKind;
     use std::ffi::OsString;
 
@@ -2136,45 +1558,62 @@ mod tests {
         _tmp: tempfile::TempDir,
         _env: EnvGuard,
         root: PathBuf,
-        stub: StubBridge,
+        /// The fixture's transport: a loopback node whose opens can be made to hang.
+        transport: Arc<HangingTransport>,
         runtime: Arc<SyncRuntime>,
     }
 
-    impl Fixture {
-        /// A second workspace root beside the first, marker directory and all.
-        fn second_root(&self) -> PathBuf {
-            let root = self._tmp.path().join("ws2");
-            std::fs::create_dir_all(root.join(".sapphire-synctest")).unwrap();
-            root.canonicalize().unwrap()
-        }
-    }
+    impl Fixture {}
 
     /// How long the fixture's runtime waits on a stream to a peer.
     const FIXTURE_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
-    /// `n` peers this host dials (a greater device id), as `bridge.peers` lists them.
-    fn dialled_peers(me: GrainId, n: usize) -> Vec<sapphire_bridge_api::PeerInfo> {
-        std::iter::repeat_with(GrainId::random)
-            .filter(|id| *id > me)
-            .take(n)
-            .enumerate()
-            .map(|(i, device_id)| sapphire_bridge_api::PeerInfo {
-                device_id,
-                name: format!("offline-{i}"),
-                node_id: format!("node-{i}"),
-                connected: false,
-                priority: 1,
-                availability: None,
-            })
-            .collect()
+    impl Fixture {
+        /// This device's id in the workspace at `root`, once enabled.
+        async fn me(&self) -> GrainId {
+            let ws = self.runtime.status(&self.root).await.workspace_id.unwrap();
+            self.runtime.this_device(ws).unwrap()
+        }
+
+        /// Write `n` peers this host dials (a greater device id) into the ledger of the
+        /// workspace at `root`, and return their ids.
+        async fn add_dialled_peers(&self, n: usize) -> Vec<GrainId> {
+            let me = self.me().await;
+            let dir = node::devices_dir(&CTX, &self.root);
+            std::iter::repeat_with(GrainId::random)
+                .filter(|id| *id > me)
+                .take(n)
+                .enumerate()
+                .map(|(i, id)| {
+                    sapphire_registry::Devices::write_record(
+                        &dir,
+                        &sapphire_registry::Device {
+                            id,
+                            name: format!("offline-{i}"),
+                            node_id: Some(format!("node-{i}")),
+                            description: None,
+                            priority: 1,
+                            created_at: jiff::Timestamp::now(),
+                            retired_at: None,
+                        },
+                    )
+                    .unwrap();
+                    id
+                })
+                .collect()
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn enabling_answers_at_once_with_a_peer_that_never_answers() {
         // #228: the first dial waited on a peer that was offline, past the client's limit.
         let f = fixture().await;
-        let _hung = f.stub.hang_streams().await;
-        f.stub.set_peers(dialled_peers(f.stub.device_id, 1));
+        f.transport.hang();
+        // Enabled once to make the ledger, then again with a peer in it.
+        f.runtime.enable(&f.root).await.unwrap();
+        f.runtime.settle_dials().await;
+        f.add_dialled_peers(1).await;
+        f.runtime.disable(&f.root).await.unwrap();
 
         let started = std::time::Instant::now();
         f.runtime.enable(&f.root).await.unwrap();
@@ -2188,12 +1627,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn peers_that_never_answer_are_dialled_together_and_given_up_on() {
         let f = fixture().await;
-        let _hung = f.stub.hang_streams().await;
+        f.transport.hang();
         f.runtime.enable(&f.root).await.unwrap();
         // The first dial, with nobody to dial yet, must be over before the peers appear:
         // one still running would claim them, and `sync_now` would skip them all.
         f.runtime.settle_dials().await;
-        f.stub.set_peers(dialled_peers(f.stub.device_id, 3));
+        f.add_dialled_peers(3).await;
 
         let started = std::time::Instant::now();
         f.runtime.sync_now(&f.root).await.unwrap();
@@ -2207,49 +1646,19 @@ mod tests {
 
     async fn fixture() -> Fixture {
         let (tmp, env, root) = scratch();
-        let (stub, client) = StubBridge::start_in(tmp.path().join("run")).await;
+        let net = LoopbackNetwork::new();
+        let transport = Arc::new(HangingTransport::new(net.transport("node-me")));
+        let node = Node::new(&CTX, Arc::clone(&transport) as _, &tmp.path().join("node"));
         let runtime = Arc::new(
-            SyncRuntime::new(&CTX, client, "/bin/true".into(), ManagedBy::Service)
-                .with_open_timeout(FIXTURE_OPEN_TIMEOUT),
+            SyncRuntime::new(&CTX, Arc::new(node)).with_open_timeout(FIXTURE_OPEN_TIMEOUT),
         );
         Fixture {
             _tmp: tmp,
             _env: env,
             root,
-            stub,
+            transport,
             runtime,
         }
-    }
-
-    /// The bridge connections a [`connecting`] fixture's connector hands out, in order;
-    /// empty is "no bridge is running".
-    type Bridges = Arc<std::sync::Mutex<std::collections::VecDeque<BridgeClient>>>;
-
-    /// A fixture whose runtime reaches the bridge through a connector, and has not yet.
-    /// `f.stub`'s client is not handed out: push it to the returned queue for that.
-    async fn connecting() -> (Fixture, Bridges, BridgeClient) {
-        let (tmp, env, root) = scratch();
-        let (stub, client) = StubBridge::start_client_in(tmp.path().join("run")).await;
-        let bridges: Bridges = Arc::default();
-        let connector = BridgeConnector::new({
-            let bridges = Arc::clone(&bridges);
-            move || {
-                let next = bridges.lock().unwrap().pop_front();
-                async move { Ok(next) }
-            }
-        });
-        let runtime = Arc::new(
-            SyncRuntime::connecting(&CTX, connector, "/bin/true".into(), ManagedBy::Service)
-                .with_open_timeout(FIXTURE_OPEN_TIMEOUT),
-        );
-        let f = Fixture {
-            _tmp: tmp,
-            _env: env,
-            root,
-            stub,
-            runtime,
-        };
-        (f, bridges, client)
     }
 
     /// Wait up to ten seconds for `done`.
@@ -2262,119 +1671,44 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_runtime_started_without_a_bridge_syncs_once_one_starts() {
-        // #244: a server that started before its bridge never synced until restarted.
-        let (f, bridges, client) = connecting().await;
-        f.runtime.connect().await.unwrap();
-        assert!(!f.runtime.is_connected());
-
-        let err = f.runtime.enable(&f.root).await.unwrap_err();
-        assert!(matches!(err, Error::BridgeDisconnected), "{err:?}");
-        let status = f.runtime.status(&f.root).await;
-        assert!(status.enabled, "enabled, waiting for the bridge");
-        assert!(!status.bridge_available);
-        let id = status.workspace_id.expect("its id");
-
-        let keeping = tokio::spawn(Arc::clone(&f.runtime).keep_connected());
-        bridges.lock().unwrap().push_back(client);
-        eventually("the waiting workspace is registered", async || {
-            f.stub.last_workspaces() == vec![id]
-        })
-        .await;
-        assert_eq!(f.runtime.roots().await, vec![f.root.clone()]);
-        assert!(f.runtime.status(&f.root).await.bridge_available);
-        keeping.abort();
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_runtime_that_loses_its_bridge_registers_with_the_next_one() {
-        let (f, bridges, client) = connecting().await;
-        bridges.lock().unwrap().push_back(client);
-        f.runtime.connect().await.unwrap();
-        assert!(f.runtime.is_connected());
+    async fn this_device_is_known_once_a_workspace_is_enabled() {
+        let f = fixture().await;
         let id = f.runtime.enable(&f.root).await.unwrap();
-        let keeping = tokio::spawn(Arc::clone(&f.runtime).keep_connected());
-
-        f.stub.disconnect();
-        eventually("the runtime notices", async || !f.runtime.is_connected()).await;
-        let err = f.runtime.workspaces().await.unwrap_err();
-        assert!(matches!(err, Error::BridgeDisconnected), "{err:?}");
-
-        let (next, client) = StubBridge::start_client_in(f._tmp.path().join("run")).await;
-        bridges.lock().unwrap().push_back(client);
-        eventually("the synced workspace is registered again", async || {
-            next.last_workspaces() == vec![id]
-        })
-        .await;
-        assert!(f.runtime.is_connected());
-        keeping.abort();
+        let me = f.runtime.this_device(id).expect("a record of its own");
+        let ledger = sapphire_registry::Devices::open(&node::devices_dir(&CTX, &f.root)).unwrap();
+        assert_eq!(ledger.by_node_id("node-me").unwrap().id, me);
+        assert_eq!(f.runtime.this_device(GrainId::random()), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn this_device_is_known_once_a_workspace_is_enabled_and_never_asked_for() {
+    async fn peers_answers_the_workspaces_ledger() {
         let f = fixture().await;
-        assert_eq!(f.runtime.this_device(), None);
-        assert!(
-            f.stub.seen.lock().unwrap().registrations.is_empty(),
-            "asking must not register"
-        );
+        let id = f.runtime.enable(&f.root).await.unwrap();
+        let mut listed = f.add_dialled_peers(2).await;
+        listed.push(f.me().await);
+        listed.sort();
 
-        f.runtime.enable(&f.root).await.unwrap();
-        assert_eq!(f.runtime.this_device(), Some(f.stub.device_id));
+        let peers = f.runtime.peers(id).unwrap();
+        let mut ids: Vec<_> = peers.peers.iter().map(|p| p.device_id).collect();
+        ids.sort();
+        assert_eq!(ids, listed);
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn peers_answers_the_workgroup_from_the_bridge() {
+    async fn a_ledger_without_this_device_is_not_joined_by_enabling() {
         let f = fixture().await;
-        let listed = dialled_peers(f.stub.device_id, 2);
-        f.stub.set_peers(listed.clone());
-
-        let peers = f.runtime.peers().await.unwrap();
-        let ids: Vec<_> = peers.peers.iter().map(|p| p.device_id).collect();
-        assert_eq!(ids, listed.iter().map(|p| p.device_id).collect::<Vec<_>>());
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn peers_says_so_while_the_bridge_is_away() {
-        let (f, _bridges, _client) = connecting().await;
-        let err = f.runtime.peers().await.unwrap_err();
-        assert!(matches!(err, Error::BridgeDisconnected), "{err:?}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn disabling_while_the_bridge_is_away_forgets_the_waiting_workspace() {
-        let (f, bridges, client) = connecting().await;
-        f.runtime.enable(&f.root).await.unwrap_err();
+        let id = f.runtime.enable(&f.root).await.unwrap();
         f.runtime.disable(&f.root).await.unwrap();
-        assert!(!f.runtime.status(&f.root).await.enabled);
-
-        bridges.lock().unwrap().push_back(client);
-        f.runtime.connect().await.unwrap();
-        assert!(f.runtime.roots().await.is_empty());
-        assert!(f.stub.last_workspaces().is_empty());
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn announcements_are_answered_from_a_reconnected_bridge() {
-        let (f, bridges, client) = connecting().await;
-        bridges.lock().unwrap().push_back(client);
-        f.runtime.connect().await.unwrap();
-        let id = f.runtime.enable(&f.root).await.unwrap();
-        let keeping = tokio::spawn(Arc::clone(&f.runtime).keep_connected());
-        let answering = tokio::spawn(Arc::clone(&f.runtime).run());
-
-        f.stub.disconnect();
-        let (next, client) = StubBridge::start_client_in(f._tmp.path().join("run")).await;
-        bridges.lock().unwrap().push_back(client);
-        eventually("reconnected", async || next.last_workspaces() == vec![id]).await;
-
-        // The announcement loop follows the new connection: an announcement on it is
-        // claimed, which with no data endpoint fails — and the loop lives on.
-        next.announce(id, "ticket").await;
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(!answering.is_finished(), "the announcement loop ended");
-        answering.abort();
-        keeping.abort();
+        // Another device's ledger: this one is not in it.
+        let dir = node::devices_dir(&CTX, &f.root);
+        std::fs::remove_dir_all(&dir).unwrap();
+        sapphire_registry::Devices::open(&dir)
+            .unwrap()
+            .add("someone-else", Some("node-else".to_owned()), None)
+            .unwrap();
+        let err = f.runtime.enable(&f.root).await.unwrap_err();
+        assert!(matches!(err, Error::NotAMember(_)), "{err:?}");
+        assert_eq!(f.runtime.this_device(id), None);
     }
 
     /// The scratch tree, the environment pointed at it, and a workspace root in it.
@@ -2462,11 +1796,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn enabling_registers_the_workspace_with_the_bridge() {
+    async fn enabling_joins_the_workspaces_membership() {
         let f = fixture().await;
 
         let id = f.runtime.enable(&f.root).await.unwrap();
-        assert_eq!(f.stub.last_workspaces(), vec![id]);
+        assert!(f.runtime.node().me(id).is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2474,70 +1808,22 @@ mod tests {
         let f = fixture().await;
 
         let first = f.runtime.enable(&f.root).await.unwrap();
+        let me = f.runtime.this_device(first);
         let second = f.runtime.enable(&f.root).await.unwrap();
         assert_eq!(first, second);
-        assert_eq!(
-            f.stub.last_workspaces(),
-            vec![first],
-            "still exactly one workspace"
-        );
+        assert_eq!(f.runtime.this_device(first), me, "still the same record");
+        assert_eq!(f.runtime.roots().await.len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_registration_carries_the_complete_current_list() {
-        let f = fixture().await;
-        let second_root = f.second_root();
-
-        let a = f.runtime.enable(&f.root).await.unwrap();
-        let b = f.runtime.enable(&second_root).await.unwrap();
-
-        let mut seen = f.stub.last_workspaces();
-        seen.sort();
-        let mut want = vec![a, b];
-        want.sort();
-        assert_eq!(seen, want, "registration is the whole set, not a delta");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn no_later_registration_clears_this_apps_routes() {
-        // The device id is asked of the bridge once, on the first `enable`, with an empty
-        // workspace list — the one moment that is safe, because no route exists yet. Every
-        // later registration must name the complete set: one with an empty list would
-        // briefly clear this application's routes, and a peer asking for a workspace this
-        // server owns would be told nobody has it.
-        let f = fixture().await;
-        let second_root = f.second_root();
-
-        f.runtime.enable(&f.root).await.unwrap();
-        f.runtime.enable(&second_root).await.unwrap();
-        f.runtime.sync_now(&f.root).await.unwrap();
-        f.runtime.disable(&f.root).await.unwrap();
-
-        let seen = f.stub.seen.lock().expect("stub");
-        let first_full = seen
-            .registrations
-            .iter()
-            .position(|r| !r.workspaces.is_empty())
-            .expect("enabling registers the workspace");
-        let emptied_afterwards = seen.registrations[first_full + 1..]
-            .iter()
-            .filter(|r| r.workspaces.is_empty())
-            .count();
-        assert_eq!(
-            emptied_afterwards, 0,
-            "a registration after the first workspace must still name the whole set"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn disabling_unregisters_and_leaves_the_files_alone() {
+    async fn disabling_leaves_the_membership_and_the_files_alone() {
         let f = fixture().await;
         std::fs::write(f.root.join("keep.md"), "content").unwrap();
 
         let id = f.runtime.enable(&f.root).await.unwrap();
         f.runtime.disable(&f.root).await.unwrap();
 
-        assert!(f.stub.last_workspaces().is_empty());
+        assert_eq!(f.runtime.node().me(id), None, "its streams are refused now");
         assert!(
             f.root.join("keep.md").exists(),
             "disabling sync must not touch files"
@@ -2699,7 +1985,7 @@ mod tests {
                 api: sapphire_backend::protocol::API_VERSION,
                 app_api: None,
                 pid: std::process::id(),
-                managed_by: ManagedBy::Spawned,
+                managed_by: sapphire_ipc::ManagedBy::Spawned,
             };
             let _ = sapphire_ipc::serve(server_conn, router, "sapphire-synctest", info).await;
         });
@@ -2737,25 +2023,5 @@ mod tests {
             state.is_some(),
             "a write through the server must be scanned into the replica, not left to the watcher"
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_announcement_for_an_unknown_workspace_is_ignored_not_fatal() {
-        let f = fixture().await;
-        f.runtime.enable(&f.root).await.unwrap();
-
-        let driver = Arc::clone(&f.runtime);
-        let handle = tokio::spawn(async move { driver.run().await });
-
-        f.stub
-            .announce(grain_id::GrainId::random(), "no-such-ticket")
-            .await;
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-        assert!(
-            !handle.is_finished(),
-            "one bad announcement must not stop the runtime"
-        );
-        handle.abort();
     }
 }

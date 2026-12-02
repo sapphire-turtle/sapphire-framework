@@ -89,6 +89,13 @@ struct FileVectors<'a> {
 /// Texts per embedding request when an app embeds in the foreground.
 const BATCH: usize = 100;
 
+/// The directories of `.<app>/` that file tools may not change: the API keys (#364) and the
+/// device ledger (#442). Lower case, as the check compares.
+pub const PROTECTED_DIRS: [&str; 2] = ["api_keys", DEVICES_DIR];
+
+/// The device ledger's directory under `.<app>/`: one record per device of the workspace.
+pub const DEVICES_DIR: &str = "devices";
+
 /// The hash a document's vector file is named by: of a text's bytes, or the image file's
 /// (computed when it was indexed).
 fn vector_hash(content: sapphire_retrieve::Content<'_>) -> String {
@@ -476,9 +483,9 @@ impl WorkspaceState {
         }
     }
 
-    /// Refuse a change inside the workspace's API keys (`.<app>/api_keys/`, #364): only the
-    /// keys' own commands change them, so a file tool — an agent's, or `/mcp`'s — cannot
-    /// issue a key. Compared without case, as a case-insensitive file system would.
+    /// Refuse a change inside the workspace's API keys (`.<app>/api_keys/`, #364) or its
+    /// device ledger (`.<app>/devices/`, #442): only their own commands change them, so a
+    /// file tool — an agent's, or `/mcp`'s — cannot issue a key or admit a device. Compared without case, as a case-insensitive file system would.
     fn refuse_protected(&self, resolved: &ResolvedPath, path: &Path) -> Result<()> {
         let ResolvedPath::Internal(abs) = resolved else {
             return Ok(());
@@ -500,7 +507,7 @@ impl WorkspaceState {
             }
         }
         let app_dir = format!(".{}", self.workspace.ctx.app_name).to_ascii_lowercase();
-        if parts.len() >= 2 && parts[0] == app_dir && parts[1] == "api_keys" {
+        if parts.len() >= 2 && parts[0] == app_dir && PROTECTED_DIRS.contains(&parts[1].as_str()) {
             return Err(Error::ProtectedPath {
                 path: path.to_owned(),
             });
@@ -1772,6 +1779,7 @@ mod tests {
             let tmp = tempfile::Builder::new().prefix("ws-").tempdir().unwrap();
             ctx().set_cache_dir(std::env::temp_dir().join("ws-state-protect-cache"));
             fs::create_dir_all(tmp.path().join(".ws-state-protect-test/api_keys")).unwrap();
+            fs::create_dir_all(tmp.path().join(".ws-state-protect-test/devices")).unwrap();
             let ws = Workspace::from_root(ctx(), tmp.path()).unwrap();
             let state = WorkspaceState::open(ws).unwrap();
             (tmp, state)
@@ -1806,6 +1814,23 @@ mod tests {
                 ".ws-state-protect-test/api_keys/real.toml"
             ))));
             assert!(keys.join("real.toml").exists());
+        }
+
+        #[test]
+        fn the_device_ledger_is_not_written_through_the_workspace() {
+            let (tmp, state) = make_state();
+            let devices = tmp.path().join(".ws-state-protect-test/devices");
+            for path in [
+                ".ws-state-protect-test/devices/d.toml",
+                ".ws-state-protect-test/DEVICES/d.toml",
+            ] {
+                assert!(protected(state.write_file(Path::new(path), "x")), "{path}");
+            }
+            fs::write(devices.join("real.toml"), "x").unwrap();
+            assert!(protected(state.delete_file(Path::new(
+                ".ws-state-protect-test/devices/real.toml"
+            ))));
+            assert!(devices.join("real.toml").exists());
         }
 
         #[test]

@@ -16,9 +16,6 @@ use tokio::task::AbortHandle;
 use crate::peer::BoxedStream;
 use sapphire_registry::Device;
 
-/// The ALPN Hello streams speak.
-pub const HELLO_ALPN: &[u8] = b"sapphire/hello/1";
-
 /// How often a Hello is sent, and how long silence takes to mean "gone".
 #[derive(Clone, Copy, Debug)]
 pub struct HelloTiming {
@@ -353,8 +350,8 @@ mod tests {
         let (_ta, ra) = watch::channel(Some(hello(ida)));
         let (_tb, rb) = watch::channel(Some(hello(idb)));
 
-        let out = a.open_hello("node-b").await.unwrap();
-        let Inbound::Hello(from, inb) = b.accept().await.unwrap() else {
+        let out = a.open_hello("node-b", GrainId::random()).await.unwrap();
+        let Inbound::Hello(from, _, inb) = b.accept().await.unwrap() else {
             panic!("not a hello")
         };
         assert_eq!(from, "node-a");
@@ -383,8 +380,8 @@ mod tests {
         let b = net.transport("node-b");
         let nb = Arc::new(Neighbours::default());
         let (_tb, rb) = watch::channel(Some(hello(GrainId::random())));
-        let mut out = a.open_hello("node-b").await.unwrap();
-        let Inbound::Hello(_, inb) = b.accept().await.unwrap() else {
+        let mut out = a.open_hello("node-b", GrainId::random()).await.unwrap();
+        let Inbound::Hello(_, _, inb) = b.accept().await.unwrap() else {
             panic!()
         };
         let job = tokio::spawn(exchange(
@@ -414,8 +411,8 @@ mod tests {
         let nb = Arc::new(Neighbours::default());
         let (_ta, ra) = watch::channel(Some(hello(GrainId::random()))); // not the id b expects
         let (_tb, rb) = watch::channel(Some(hello(GrainId::random())));
-        let out = a.open_hello("node-b").await.unwrap();
-        let Inbound::Hello(_, inb) = b.accept().await.unwrap() else {
+        let out = a.open_hello("node-b", GrainId::random()).await.unwrap();
+        let Inbound::Hello(_, _, inb) = b.accept().await.unwrap() else {
             panic!()
         };
         let expected = GrainId::random();
@@ -440,7 +437,7 @@ mod tests {
         let net = LoopbackNetwork::new();
         let a = net.transport("node-a");
         let _b = net.transport("node-b");
-        let mut out = a.open_hello("node-b").await.unwrap();
+        let mut out = a.open_hello("node-b", GrainId::random()).await.unwrap();
         tokio::io::AsyncWriteExt::write_all(&mut out, b"x\n")
             .await
             .unwrap();
@@ -459,8 +456,8 @@ mod tests {
         );
         let (_ta, ra) = watch::channel(Some(hello(ida)));
         let (_tb, rb) = watch::channel(Some(hello(idb)));
-        let out = a.open_hello("node-b").await.unwrap();
-        let Inbound::Hello(_, inb) = b.accept().await.unwrap() else {
+        let out = a.open_hello("node-b", GrainId::random()).await.unwrap();
+        let Inbound::Hello(_, _, inb) = b.accept().await.unwrap() else {
             panic!()
         };
         let _ja = tokio::spawn(exchange(out, idb, ra, Arc::clone(&na), timing()));
@@ -487,8 +484,8 @@ mod tests {
         let nb = Arc::new(Neighbours::default());
         let (_ta, ra) = watch::channel(Some(hello(ida)));
         let (_tb, rb) = watch::channel(Some(hello(idb)));
-        let out = a.open_hello("node-b").await.unwrap();
-        let Inbound::Hello(_, inb) = b.accept().await.unwrap() else {
+        let out = a.open_hello("node-b", GrainId::random()).await.unwrap();
+        let Inbound::Hello(_, _, inb) = b.accept().await.unwrap() else {
             panic!()
         };
         let _ja = tokio::spawn(exchange(
@@ -518,8 +515,8 @@ mod tests {
         let b = net.transport("node-b");
         let nb = Arc::new(Neighbours::default());
         let (_tb, rb) = watch::channel(Some(hello(GrainId::random())));
-        let mut out = a.open_hello("node-b").await.unwrap();
-        let Inbound::Hello(_, inb) = b.accept().await.unwrap() else {
+        let mut out = a.open_hello("node-b", GrainId::random()).await.unwrap();
+        let Inbound::Hello(_, _, inb) = b.accept().await.unwrap() else {
             panic!()
         };
         let job = tokio::spawn(exchange(inb, GrainId::random(), rb, nb, timing()));

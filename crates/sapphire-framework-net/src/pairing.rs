@@ -2,7 +2,7 @@
 //!
 //! Pairing is the one exchange that happens **before** workgroup membership exists, so it
 //! cannot ride the ordinary connection path — that path is authorized with the device
-//! ledger, and the joiner is not in it yet. It has its own ALPN ([`PAIR_ALPN`]) and its own
+//! ledger, and the joiner is not in it yet. It has its own ALPN ([`Protocols::pair`](crate::protocols::Protocols::pair)) and its own
 //! gate: the single-use secret an invite carries, which is handed over out of band.
 //!
 //! The flow is one request, one response:
@@ -25,14 +25,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::error::{Error, Result};
 use crate::invite::Invites;
 
-/// The ALPN the pairing exchange runs on.
-///
-/// Deliberately separate from [`ALPN`](crate::peer::ALPN): the data plane is gated
-/// by workgroup membership, and a joiner has none yet. A listener that saw only the one
-/// ALPN would have to decide from the payload whether to apply the membership check, and
-/// the one connection that must skip it would look exactly like an intruder's.
-pub const PAIR_ALPN: &[u8] = b"sapphire/pair/1";
-
 /// The tag marking a pairing request, on the framing the replication session uses.
 const TAG_REQUEST: u8 = 0;
 
@@ -48,6 +40,11 @@ pub struct JoinRequest {
     pub device_name: String,
     /// The joining device's node id.
     pub node_id: String,
+    /// Whether the joiner claims the existing record named `device_name` — a device that
+    /// was a member before, re-pairing under its old id — rather than asking for a new one.
+    /// The record's node id becomes the joiner's.
+    #[serde(default)]
+    pub claim: bool,
 }
 
 /// What the inviter answers.
@@ -60,9 +57,9 @@ pub enum JoinResponse {
     /// fork the device into two conflicting siblings.
     Admitted {
         /// The workgroup that was joined.
-        workgroup_id: GrainId,
+        group_id: GrainId,
         /// Its name, as the founding device chose it.
-        workgroup_name: String,
+        group_name: String,
         /// This device's own record, as the inviter's ledger now holds it.
         device: Device,
         /// The inviting device's record, as the inviter's ledger holds it.
@@ -110,7 +107,7 @@ where
 /// What a joiner is admitted into: its id and name, as the reply reports them, and the
 /// device ledger the joiner's record is written to.
 pub struct Group<'a> {
-    /// The id the reply reports (`JoinResponse::Admitted::workgroup_id`).
+    /// The id the reply reports (`JoinResponse::Admitted::group_id`).
     pub id: GrainId,
     /// The name the reply reports.
     pub name: &'a str,
@@ -147,7 +144,17 @@ pub async fn admit<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let (tag, payload) = match read_framed(&mut stream).await {
+    let request = read_join(&mut stream).await?;
+    answer_join(stream, request, invites, group, inviter).await
+}
+
+/// Read a joiner's request, the first half of [`admit`]: for a host that must look at the
+/// request — which invite it redeems — before it knows which group to admit it into.
+pub async fn read_join<S>(stream: &mut S) -> Result<JoinRequest>
+where
+    S: AsyncRead + Unpin,
+{
+    let (tag, payload) = match read_framed(stream).await {
         Ok(read) => read,
         Err(err) => {
             return Err(Error::Protocol(format!(
@@ -161,9 +168,21 @@ where
             "the join request arrived with tag {tag}, not {TAG_REQUEST}"
         )));
     }
-    let request: JoinRequest = postcard::from_bytes(&payload)
-        .map_err(|e| Error::Protocol(format!("could not decode the join request: {e}")))?;
+    postcard::from_bytes(&payload)
+        .map_err(|e| Error::Protocol(format!("could not decode the join request: {e}")))
+}
 
+/// Answer a request [`read_join`] read, the second half of [`admit`], which says how.
+pub async fn answer_join<S>(
+    mut stream: S,
+    request: JoinRequest,
+    invites: &mut Invites,
+    group: Group<'_>,
+    inviter: &Device,
+) -> Result<Option<(Device, Device)>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     // A rejection is the answer to this request, not a failure of the bridge: the joiner is
     // told why, and the inviter goes on to the next connection. Nothing has been written to
     // the ledger on any path through here — that starts with a redeemed invite.
@@ -195,7 +214,7 @@ where
         return reject(
             &mut stream,
             format!(
-                "a device with node id {} is already in this workgroup",
+                "a device with node id {} is already a member",
                 request.node_id
             ),
         )
@@ -205,22 +224,50 @@ where
     // `Devices::add` refuses a duplicate name with a message naming it, which is what a
     // user can act on: pick another name. The record is written here, before the reply —
     // see the doc comment above for why the order matters.
-    let device = match devices.add(&request.device_name, Some(request.node_id.clone()), None) {
+    //
+    // A claim takes over the record of that name instead, keeping its id: the device was a
+    // member before, and content names it by that id.
+    let admitted = if request.claim {
+        match devices.resolve(&request.device_name) {
+            Ok(old) if old.is_retired() => Err(format!(
+                "{} is retired; restore it before claiming it",
+                old.name
+            )),
+            Ok(_) => devices
+                .set_node_id(&request.device_name, request.node_id.clone())
+                .map_err(|e| e.to_string()),
+            Err(err) => Err(err.to_string()),
+        }
+    } else {
+        devices
+            .add(&request.device_name, Some(request.node_id.clone()), None)
+            .map_err(|e| e.to_string())
+    };
+    let device = match admitted {
         Ok(device) => device,
-        Err(err) => return reject(&mut stream, err.to_string()).await,
+        Err(why) => return reject(&mut stream, why).await,
     };
 
     reply(
         &mut stream,
         &JoinResponse::Admitted {
-            workgroup_id: group_id,
-            workgroup_name: group_name.to_owned(),
+            group_id,
+            group_name: group_name.to_owned(),
             device: device.clone(),
             inviter: Box::new(inviter.clone()),
         },
     )
     .await?;
     Ok(Some((device, inviter.clone())))
+}
+
+/// Refuse a request [`read_join`] read, telling the joiner `why`: for a host that found no
+/// group to admit it into before it could call [`answer_join`].
+pub async fn reject_join<S>(mut stream: S, why: &str) -> Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
+    reply(&mut stream, &JoinResponse::Rejected(why.to_owned())).await
 }
 
 /// Send one response frame.
@@ -311,6 +358,7 @@ mod tests {
                     secret,
                     device_name: name.to_owned(),
                     node_id: node.to_owned(),
+                    claim: false,
                 },
             ),
             admit(right, &mut invites, wg.group(), &inviter),
@@ -328,16 +376,70 @@ mod tests {
         let (joined, admitted) = pair(&dir, &wg, secret, "phone", NODE_B).await;
         match joined.unwrap() {
             JoinResponse::Admitted {
-                workgroup_id,
-                workgroup_name,
+                group_id,
+                group_name,
                 ..
             } => {
-                assert_eq!(workgroup_id, wg.id);
-                assert_eq!(workgroup_name, "home");
+                assert_eq!(group_id, wg.id);
+                assert_eq!(group_name, "home");
             }
             other => panic!("got {other:?}"),
         }
         assert!(admitted.unwrap().is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claim_takes_over_the_named_record_and_keeps_its_id() {
+        let (_tmp, dir, wg) = inviter();
+        let old = wg
+            .devices()
+            .unwrap()
+            .add("phone", Some("old-node".to_owned()), None)
+            .unwrap();
+        let (_invite, secret) = Invites::load(&dir.root.join("invites.toml"))
+            .unwrap()
+            .create("phone", DEFAULT_TTL)
+            .unwrap();
+
+        let (left, right) = tokio::io::duplex(8 * 1024);
+        let mut invites = Invites::load(&dir.root.join("invites.toml")).unwrap();
+        let inviter = wg.this_device(NODE_A).unwrap();
+        let (joined, _) = tokio::join!(
+            join(
+                left,
+                JoinRequest {
+                    secret,
+                    device_name: "phone".to_owned(),
+                    node_id: NODE_B.to_owned(),
+                    claim: true,
+                },
+            ),
+            admit(right, &mut invites, wg.group(), &inviter),
+        );
+        match joined.unwrap() {
+            JoinResponse::Admitted { device, .. } => assert_eq!(device.id, old.id),
+            other => panic!("got {other:?}"),
+        }
+        let devices = wg.devices().unwrap();
+        assert_eq!(devices.by_node_id(NODE_B).unwrap().id, old.id);
+        assert!(devices.by_node_id("old-node").is_none());
+        assert_eq!(devices.entries().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_claim_an_existing_name_is_refused() {
+        let (_tmp, dir, wg) = inviter();
+        wg.devices()
+            .unwrap()
+            .add("phone", Some("old-node".to_owned()), None)
+            .unwrap();
+        let (_invite, secret) = Invites::load(&dir.root.join("invites.toml"))
+            .unwrap()
+            .create("phone", DEFAULT_TTL)
+            .unwrap();
+        let (joined, admitted) = pair(&dir, &wg, secret, "phone", NODE_B).await;
+        assert!(matches!(joined.unwrap(), JoinResponse::Rejected(_)));
+        assert!(admitted.unwrap().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

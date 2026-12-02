@@ -6,14 +6,12 @@ pub mod model;
 mod api_keys;
 pub(crate) mod appearance;
 mod banner;
-pub mod bridge_summary;
 pub(crate) mod config;
 mod devices;
 mod embedding;
 #[cfg(feature = "explorer")]
 pub mod explorer;
 pub mod files;
-mod workgroup;
 mod workspaces;
 
 pub use api_keys::ApiKeysView;
@@ -23,8 +21,7 @@ pub use embedding::EmbeddingView;
 #[cfg(feature = "explorer")]
 pub use explorer::{HistorySection, IpcFsTransport, WorkspaceExplorer, WorkspaceFiles};
 pub use files::FileBrowser;
-pub use workgroup::{JoinDialog, WorkgroupView};
-pub use workspaces::WorkspacePicker;
+pub use workspaces::{JoinDialog, WorkspacePicker};
 
 use crate::client::Snapshot;
 use crate::i18n::Message;
@@ -45,7 +42,7 @@ pub(crate) fn register(ui: &egui::Ui) {
     crate::i18n::register(ui.ctx(), crate::RESOURCES);
 }
 
-/// An error from the backend or the bridge, shown as it came: not translated.
+/// An error from the app server, shown as it came: not translated.
 pub(crate) fn backend_error(text: &str) -> Message {
     Message::new("sapphire-error-text").arg("text", text)
 }
@@ -88,11 +85,6 @@ pub(crate) fn unavailable(ui: &mut egui::Ui, what: Message) {
         ui.label(what.text(ui.ctx()));
         ui.small(corundum_framework_gui::tr!(ui, "sapphire-unavailable-hint"));
     });
-}
-
-/// The bridge is not up.
-pub(crate) fn bridge_unavailable(ui: &mut egui::Ui) {
-    unavailable(ui, Message::new("sapphire-unavailable-bridge"));
 }
 
 /// `text` with the first `name` in it in bold. The text is translated, so the name sits

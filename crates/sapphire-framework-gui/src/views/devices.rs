@@ -7,12 +7,9 @@ use grain_id::GrainId;
 
 use crate::client::{Command, CommandError, CommandOutput};
 
-use super::model::{
-    TTL_CHOICES, is_this_device, prune_edits, record_edit, role_badges, short_id, valid_name,
-};
+use super::model::{TTL_CHOICES, prune_edits, record_edit, role_badges, short_id, valid_name};
 use super::{
-    ViewCtx, backend_error, bridge_unavailable, error_line, register, type_to_confirm,
-    with_strong_name,
+    ViewCtx, backend_error, error_line, register, type_to_confirm, unavailable, with_strong_name,
 };
 use crate::i18n::Message;
 use corundum_framework_gui::tr;
@@ -61,6 +58,10 @@ impl InviteDialog {
                         let text = tr!(ui, "sapphire-devices-join-as", name = name.as_str());
                         with_strong_name(ui, &text, name);
                     }
+                    // A phone scans it: typing a ticket on one is no way to join.
+                    ui.vertical_centered(|ui| {
+                        ui.add(corundum_framework_gui::qr::QrCode::new(ticket).side(240.0));
+                    });
                     ui.add(
                         egui::TextEdit::multiline(&mut ticket.as_str())
                             .font(egui::TextStyle::Monospace)
@@ -136,12 +137,13 @@ enum Last {
     Retire,
 }
 
-/// The device screen: the workgroup's devices, invite, retire.
+/// The device screen: the workspace's devices (its ledger), invite, retire, restore, and
+/// each one's election priority.
 #[derive(Default)]
 pub struct DeviceList {
     invite: InviteDialog,
     confirm: Option<RetireConfirm>,
-    /// Priorities being edited, by device; dropped once the bridge reports the same value.
+    /// Priorities being edited, by device; dropped once the ledger holds the same value.
     priority_edit: HashMap<GrainId, u8>,
     error: Option<Message>,
     last: Option<Last>,
@@ -152,20 +154,19 @@ impl DeviceList {
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &ViewCtx) -> Option<Command> {
         register(ui);
         let mut out = None;
+        let server = cx.snapshot.server.up();
+        let synced = server
+            .and_then(|s| s.current.as_ref())
+            .is_some_and(|c| c.sync.enabled);
         ui.horizontal(|ui| {
             ui.heading(tr!(ui, "sapphire-devices-title"));
             if cx.busy {
                 ui.spinner();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let joined = cx
-                    .snapshot
-                    .bridge
-                    .up()
-                    .is_some_and(|b| b.status.workgroup.is_some());
                 if ui
                     .add_enabled(
-                        joined && !cx.busy,
+                        synced && !cx.busy,
                         egui::Button::new(tr!(ui, "sapphire-devices-invite")),
                     )
                     .clicked()
@@ -176,34 +177,51 @@ impl DeviceList {
         });
         ui.separator();
         error_line(ui, &mut self.error);
-        let Some(bridge) = cx.snapshot.bridge.up() else {
-            bridge_unavailable(ui);
+        let Some(server) = server else {
+            unavailable(
+                ui,
+                Message::new("sapphire-unavailable-server").arg("app", cx.app_name),
+            );
             return None;
         };
-        if bridge.status.workgroup.is_none() {
-            ui.label(tr!(ui, "sapphire-devices-no-workgroup"));
-            return None;
-        }
+        let devices = match (&server.current, &server.devices) {
+            (None, _) => {
+                ui.label(tr!(ui, "sapphire-devices-no-workspace"));
+                return None;
+            }
+            (Some(current), Some(devices)) if current.sync.enabled || devices.len() > 1 => devices,
+            (Some(_), _) => {
+                ui.label(tr!(ui, "sapphire-devices-not-synced"));
+                return None;
+            }
+        };
+        let (peers, roles) = server
+            .peers
+            .as_ref()
+            .map_or((&[][..], &[][..]), |p| (&p.peers[..], &p.roles[..]));
         // Follow changes made elsewhere: only a value the user dialled in that differs from
-        // the bridge's is kept, so an untouched row shows the bridge's priority, and an edit
-        // the bridge now agrees with is no longer an edit.
-        prune_edits(&mut self.priority_edit, &bridge.peers);
-        for peer in &bridge.peers {
+        // the ledger's is kept, so an untouched row shows the ledger's priority, and an edit
+        // the ledger now agrees with is no longer an edit.
+        prune_edits(&mut self.priority_edit, devices);
+        for device in devices {
+            let peer = peers.iter().find(|p| p.device_id == device.device_id);
+            let retired = device.retired_at.is_some();
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let theme = crate::theme::current(ui.ctx());
-                    let (dot, colour) = if peer.connected {
+                    let connected = device.this_device || peer.is_some_and(|p| p.connected);
+                    let (dot, colour) = if connected && !retired {
                         ("●", theme.text(Swatch::SUCCESS))
                     } else {
                         ("○", theme.color(Tone::Muted, Swatch::Neutral))
                     };
                     ui.colored_label(colour, dot);
-                    ui.strong(&peer.name);
-                    ui.small(short_id(&peer.device_id));
-                    for role in role_badges(peer, &bridge.peer_roles) {
+                    ui.strong(&device.name);
+                    ui.small(short_id(&device.device_id));
+                    for role in role_badges(device.device_id, roles) {
                         ui.small(format!("[{}]", crate::i18n::tr(ui.ctx(), role)));
                     }
-                    if let Some(tier) = peer.availability {
+                    if let Some(tier) = peer.and_then(|p| p.availability) {
                         ui.small(tr!(
                             ui,
                             "sapphire-devices-availability",
@@ -211,12 +229,29 @@ impl DeviceList {
                         ))
                         .on_hover_text(tr!(ui, "sapphire-devices-availability-hover"));
                     }
-                    let this = is_this_device(peer, &bridge.status.node_id);
-                    if this {
+                    if device.this_device {
                         ui.small(tr!(ui, "sapphire-devices-this"));
                     }
+                    if retired {
+                        ui.small(tr!(ui, "sapphire-devices-retired"));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !this
+                        if retired {
+                            if ui
+                                .add_enabled(
+                                    !cx.busy,
+                                    egui::Button::new(tr!(ui, "sapphire-action-restore")),
+                                )
+                                .clicked()
+                            {
+                                self.last = None;
+                                out = Some(Command::DeviceRestore {
+                                    selector: device.device_id.to_string(),
+                                });
+                            }
+                            return;
+                        }
+                        if !device.this_device
                             && ui
                                 .add_enabled(
                                     !cx.busy,
@@ -225,24 +260,25 @@ impl DeviceList {
                                 .clicked()
                         {
                             self.confirm = Some(RetireConfirm {
-                                name: peer.name.clone(),
+                                name: device.name.clone(),
                                 ..RetireConfirm::default()
                             });
                         }
                         let mut p = self
                             .priority_edit
-                            .get(&peer.device_id)
+                            .get(&device.device_id)
                             .copied()
-                            .unwrap_or(peer.priority);
+                            .unwrap_or(device.priority);
                         if ui
                             .add_enabled(
-                                !cx.busy && p != peer.priority,
+                                !cx.busy && p != device.priority,
                                 egui::Button::new(tr!(ui, "sapphire-action-set")),
                             )
                             .clicked()
                         {
+                            self.last = None;
                             out = Some(Command::DevicePrioritySet {
-                                selector: peer.name.clone(),
+                                selector: device.device_id.to_string(),
                                 priority: p,
                             });
                         }
@@ -251,7 +287,7 @@ impl DeviceList {
                             !cx.busy,
                             egui::DragValue::new(&mut p).range(0..=255).prefix(prefix),
                         );
-                        record_edit(&mut self.priority_edit, peer, p);
+                        record_edit(&mut self.priority_edit, device, p);
                     });
                 });
             });

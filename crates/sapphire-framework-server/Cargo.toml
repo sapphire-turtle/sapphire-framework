@@ -12,7 +12,7 @@ categories = ["asynchronous"]
 default = ["redb-store"]
 redb-store = ["sapphire-backend/redb-store"]
 # Builds the test-only app server binary used by the integration tests, and the
-# `sync::testing::StubBridge` a caller without a real bridge can drive the runtime with.
+# `sync::testing` helpers (a hanging transport, a runtime alone on its network).
 test-util = ["sapphire-framework-net/test-util"]
 # Sync over iroh: the app server binds its own endpoint (#442). Without it, a server syncs
 # only over a transport its host hands it (a loopback, in tests).
@@ -58,7 +58,6 @@ required-features = ["test-util"]
 [dependencies]
 sapphire-backend = { package = "sapphire-framework-backend", version = "0.29.2", path = "../sapphire-framework-backend", default-features = false }
 sapphire-bridge-api = { package = "sapphire-framework-bridge-api", version = "4.0.0", path = "../sapphire-framework-bridge-api", features = ["cli"] }
-sapphire-bridge-client = { package = "sapphire-framework-bridge-client", version = "0.29.2", path = "../sapphire-framework-bridge-client" }
 sapphire-framework-session = { version = "0.29.2", path = "../sapphire-framework-session" }
 sapphire-framework-net = { version = "0.29.2", path = "../sapphire-framework-net" }
 corundum-framework-service = { workspace = true, features = ["cli"] }
@@ -102,17 +101,17 @@ tracing.workspace = true
 # exclusive file lock to pin), while the lib dependency above keeps the server
 # itself store-agnostic.
 sapphire-backend = { package = "sapphire-framework-backend", path = "../sapphire-framework-backend" }
-# The end-to-end test builds two real bridges, which only a `test-util` build exports
-# (`LoopbackNetwork`, `NetConfig`, and the constructors that take an explicit endpoint).
-sapphire-framework-bridge = { package = "sapphire-framework-bridge", path = "../sapphire-framework-bridge", features = ["test-util"] }
 sapphire-framework-server = { path = ".", features = ["test-util"] }
+# A typed client of `config.*` for the tests, until the wire types leave the bridge's crates
+# (#442, step 6).
+sapphire-bridge-client = { package = "sapphire-framework-bridge-client", path = "../sapphire-framework-bridge-client" }
 tempfile = "3"
 toml.workspace = true
-# The synced-vector test serves a fake embedding provider from its bridges.
+# The synced-vector test embeds with a fake provider.
 async-trait.workspace = true
 # The MCP test drives `/mcp` with raw HTTP requests.
 reqwest.workspace = true
-# The relay's logging test captures every event at TRACE.
+# The settings' logging test captures every event at TRACE.
 tracing-subscriber.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

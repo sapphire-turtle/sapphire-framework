@@ -1,5 +1,5 @@
-//! The egui-free half: a background task that keeps a [`Snapshot`] of the bridge and the app
-//! server current, and carries out [`Command`]s one at a time.
+//! The egui-free half: a background task that keeps a [`Snapshot`] of the app server current,
+//! and carries out [`Command`]s one at a time.
 
 mod conn;
 mod events;
@@ -17,7 +17,6 @@ pub use types::*;
 /// The handle the GUI holds. Dropping it stops the background task.
 pub struct FrameworkClient {
     app: AppIdentity,
-    bridge_pages: BridgePages,
     snapshot: watch::Receiver<Snapshot>,
     commands: mpsc::UnboundedSender<(CommandId, Command)>,
     outcomes: Arc<Mutex<Vec<Outcome>>>,
@@ -40,7 +39,6 @@ impl FrameworkClient {
         let outcomes = Arc::new(Mutex::new(Vec::new()));
         let delivered = Arc::new(Mutex::new(None));
         let app = config.app;
-        let bridge_pages = config.bridge_pages;
         let task = runtime.spawn(run(
             config,
             snap_tx,
@@ -51,7 +49,6 @@ impl FrameworkClient {
         ));
         FrameworkClient {
             app,
-            bridge_pages,
             snapshot,
             commands,
             outcomes,
@@ -59,11 +56,6 @@ impl FrameworkClient {
             next_id: AtomicU64::new(1),
             task,
         }
-    }
-
-    /// Where Settings shows the bridge's pages.
-    pub fn bridge_pages(&self) -> BridgePages {
-        self.bridge_pages
     }
 
     /// Which application this client serves.
@@ -133,13 +125,11 @@ async fn run(
                 outcomes.lock().unwrap_or_else(|e| e.into_inner()).push(Outcome { id, result });
             }
         }
-        let bridge = conns.fetch_bridge(&config).await;
         let server = conns.fetch_server(&config).await;
         // Out of time, it is asked again on the next refresh.
         let _ =
             tokio::time::timeout(config.fetch_timeout, listener.follow(conns.app_client())).await;
         snapshot.send_replace(Snapshot {
-            bridge,
             server,
             fetched: true,
         });

@@ -1,6 +1,6 @@
 //! The Appearance page: the theme's settings (`gui.theme.*`) and the language
-//! (`gui.locale`), stored by the bridge, edited on corundum's Appearance page, per scope,
-//! and converted to and from [`ThemeSettings`] and [`LanguageSettings`].
+//! (`gui.locale`), stored by the app server, edited on corundum's Appearance page, per
+//! scope, and converted to and from [`ThemeSettings`] and [`LanguageSettings`].
 
 use corundum_framework_gui::i18n::{self, Language, LanguageIdentifier, LanguageSettings};
 use corundum_framework_gui::settings::{self, ScopeTab};
@@ -14,16 +14,6 @@ use crate::client::{Command, CommandError, CommandOutput, ConfigState, GuiValues
 use crate::i18n::Message;
 use corundum_framework_gui::tr;
 
-/// What the page says when the bridge does not know the theme's settings.
-pub(crate) fn old_bridge() -> Message {
-    Message::new("sapphire-appearance-old-bridge")
-}
-
-/// What the page says when the bridge knows the theme's settings but not the language.
-pub(crate) fn old_bridge_language() -> Message {
-    Message::new("sapphire-appearance-old-bridge-language")
-}
-
 /// Every key the page edits: the theme's, then the language.
 const KEYS: [&str; 6] = [
     gui::THEME_PREFERENCE,
@@ -34,11 +24,6 @@ const KEYS: [&str; 6] = [
     gui::LOCALE,
 ];
 
-/// What the page says when there is no bridge to ask.
-pub(crate) fn bridge_down() -> Message {
-    Message::new("sapphire-bridge-not-running")
-}
-
 /// What the Appearance page reads.
 pub(crate) struct AppearanceCtx<'a> {
     /// The settings as last loaded.
@@ -47,15 +32,12 @@ pub(crate) struct AppearanceCtx<'a> {
     pub unavailable: Option<Message>,
     /// A write this page sent is still running.
     pub busy: bool,
-    /// The bridge is in a workgroup: without one there is nothing to override, and no tabs.
-    pub workgroup: bool,
-    /// The bridge knows the language (`gui.locale`); an older one does not, and the
-    /// picker is shown disabled.
-    pub language: bool,
+    /// The server has a workspace: without one there is nothing to override, and no tabs.
+    pub workspace: bool,
 }
 
 /// The Appearance page: corundum-framework-gui's, a tab per scope and the theme widget and
-/// the language picker over the tab's values, kept in the bridge's settings. A change is
+/// the language picker over the tab's values, kept in the app server's settings. A change is
 /// written as it is made — a click, a choice, or the end of a drag.
 #[derive(Default)]
 pub(crate) struct AppearancePage {
@@ -81,25 +63,25 @@ impl AppearancePage {
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui, cx: &AppearanceCtx) -> Option<Command> {
         register(ui);
         let scopes = match cx.state {
-            Some(state) => scopes(ui.ctx(), state, cx.workgroup),
+            Some(state) => scopes(ui.ctx(), state, cx.workspace),
             None => Vec::new(),
         };
         let page_cx = settings::AppearanceCtx {
             scopes: &scopes,
             unavailable: cx.unavailable.as_ref().map(|why| why.text(ui.ctx())),
-            language_unavailable: (!cx.language).then(|| old_bridge_language().text(ui.ctx())),
+            language_unavailable: None,
             busy: cx.busy,
         };
         let mut reset = None;
         let change = self.page.ui(ui, &page_cx, |ui, tab| {
             if let Some(state) = cx.state
-                && cx.workgroup
+                && cx.workspace
             {
                 reset = notes_ui(ui, state, tab, cx.busy);
             }
         });
         let state = cx.state?;
-        let write = change.and_then(|change| changed(ui.ctx(), state, &change, cx.workgroup));
+        let write = change.and_then(|change| changed(ui.ctx(), state, &change, cx.workspace));
         merged(reset, write)
     }
 
@@ -122,17 +104,17 @@ impl AppearancePage {
     }
 }
 
-/// The page's tabs: the workgroup's and the device's, or without a workgroup the one file
-/// both scopes are.
+/// The page's tabs: the workspace's and the device's, or without a workspace the device's
+/// alone.
 fn scopes(
     ctx: &egui::Context,
     state: &ConfigState,
-    workgroup: bool,
+    workspace: bool,
 ) -> Vec<settings::AppearanceScope<Scope>> {
-    let tabs: &[Scope] = if workgroup {
-        &[Scope::Workgroup, Scope::Device]
+    let tabs: &[Scope] = if workspace {
+        &[Scope::Workspace, Scope::Device]
     } else {
-        &[Scope::Workgroup]
+        &[Scope::Device]
     };
     tabs.iter()
         .map(|&scope| settings::AppearanceScope {
@@ -144,7 +126,7 @@ fn scopes(
 }
 
 /// Under the tabs: where the device's values come from and a way to drop its own, or on the
-/// workgroup's tab which values the device overrides. The write the button asks for.
+/// workspace's tab which values the device overrides. The write the button asks for.
 fn notes_ui(ui: &mut egui::Ui, state: &ConfigState, tab: Scope, busy: bool) -> Option<Command> {
     match tab {
         Scope::Device => {
@@ -161,10 +143,10 @@ fn notes_ui(ui: &mut egui::Ui, state: &ConfigState, tab: Scope, busy: bool) -> O
                 && ui
                     .add_enabled(
                         !busy,
-                        egui::Button::new(tr!(ui, "sapphire-appearance-use-workgroup")),
+                        egui::Button::new(tr!(ui, "sapphire-appearance-use-workspace")),
                     )
                     .clicked())
-            .then(|| use_the_workgroups(state))
+            .then(|| use_the_workspaces(state))
         }
         _ => {
             let own = overridden(state);
@@ -178,22 +160,22 @@ fn notes_ui(ui: &mut egui::Ui, state: &ConfigState, tab: Scope, busy: bool) -> O
 }
 
 /// The page gave `change` (and installed it): install the look the page will show once it
-/// is written — the device's own values still win on the workgroup's tab — and give the
+/// is written — the device's own values still win on the workspace's tab — and give the
 /// write.
 fn changed(
     ctx: &egui::Context,
     state: &ConfigState,
     change: &settings::AppearanceChange<Scope>,
-    workgroup: bool,
+    workspace: bool,
 ) -> Option<Command> {
     let tab = change.scope;
     let theme = change.theme.as_ref().and_then(|theme| {
         let write = write_for(state, tab, theme)?;
-        theme::install(ctx, &expected_theme(state, tab, theme, workgroup));
+        theme::install(ctx, &expected_theme(state, tab, theme, workspace));
         Some(write)
     });
     let language = change.language.as_ref().and_then(|language| {
-        i18n::install(ctx, &expected_language(state, tab, language, workgroup));
+        i18n::install(ctx, &expected_language(state, tab, language, workspace));
         locale_write(state, tab, language)
     });
     merged(theme, language)
@@ -220,7 +202,7 @@ fn scope_values(state: &ConfigState, scope: Scope) -> GuiValues {
         .unwrap_or_default()
 }
 
-/// What the `tab` shows: the workgroup's values over the defaults, or on the device the
+/// What the `tab` shows: the workspace's values over the defaults, or on the device the
 /// effective ones.
 pub(crate) fn tab_theme(state: &ConfigState, tab: Scope) -> ThemeSettings {
     match tab {
@@ -252,19 +234,19 @@ pub(crate) fn write_for(
     })
 }
 
-/// The look once `working` is written to `tab`: on the workgroup's tab, the device's own
-/// values still win — if there is a workgroup; without one, both scopes are one file.
+/// The look once `working` is written to `tab`: on the workspace's tab, the device's own
+/// values still win.
 pub(crate) fn expected_theme(
     state: &ConfigState,
     tab: Scope,
     working: &ThemeSettings,
-    workgroup: bool,
+    workspace: bool,
 ) -> ThemeSettings {
     let mut values: GuiValues = gui_entries(working)
         .into_iter()
         .map(|e| (e.key, e.value))
         .collect();
-    if tab == Scope::Workgroup && workgroup {
+    if tab == Scope::Workspace && workspace {
         values.extend(scope_values(state, Scope::Device));
     }
     theme_settings(&values)
@@ -274,8 +256,8 @@ pub(crate) fn expected_theme(
 pub(crate) fn scope_id(scope: Scope) -> &'static str {
     match scope {
         Scope::Device => "sapphire-scope-device",
-        Scope::Workgroup => "sapphire-scope-workgroup",
-        Scope::Workspace => "sapphire-scope-workspace",
+        // No owner keeps a workspace's file any more (#442).
+        Scope::Workgroup | Scope::Workspace => "sapphire-scope-workspace",
     }
 }
 
@@ -302,16 +284,16 @@ pub(crate) fn locale_write(
     })
 }
 
-/// The language once `language` is written to `tab`: on the workgroup's tab, the device's
-/// own still wins — if there is a workgroup.
+/// The language once `language` is written to `tab`: on the workspace's tab, the device's
+/// own still wins — if there is a workspace.
 pub(crate) fn expected_language(
     state: &ConfigState,
     tab: Scope,
     language: &LanguageSettings,
-    workgroup: bool,
+    workspace: bool,
 ) -> LanguageSettings {
     let device = scope_values(state, Scope::Device);
-    if tab == Scope::Workgroup && workgroup && device.contains_key(gui::LOCALE) {
+    if tab == Scope::Workspace && workspace && device.contains_key(gui::LOCALE) {
         language_settings(&device)
     } else {
         language.clone()
@@ -340,7 +322,7 @@ pub(crate) fn overridden(state: &ConfigState) -> Vec<&'static str> {
 /// their names on the page (message ids).
 fn inherited(state: &ConfigState) -> Vec<(&'static str, Vec<&'static str>)> {
     [
-        (Origin::Scope(Scope::Workgroup), "sapphire-origin-workgroup"),
+        (Origin::Scope(Scope::Workspace), "sapphire-origin-workspace"),
         (Origin::Default, "sapphire-origin-default"),
     ]
     .into_iter()
@@ -374,10 +356,9 @@ fn names<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
     out
 }
 
-/// Drop every theme setting and the language this device sets, so the workgroup's apply.
-/// Only the keys the device sets: a bridge that does not know `gui.locale` would refuse the
-/// whole write over it.
-pub(crate) fn use_the_workgroups(state: &ConfigState) -> Command {
+/// Drop every theme setting and the language this device sets, so the workspace's apply.
+/// Only the keys the device sets.
+pub(crate) fn use_the_workspaces(state: &ConfigState) -> Command {
     let own = scope_values(state, Scope::Device);
     Command::ConfigWrite {
         scope: Scope::Device,
@@ -453,7 +434,7 @@ pub(crate) fn locale_entry(settings: &LanguageSettings) -> ConfigEntry {
 const MAX_HUE: i64 = 360;
 /// The largest chroma the settings hold, in thousandths.
 const MAX_CHROMA: i64 = 250;
-/// A custom accent's hue and chroma when the settings hold none: the bridge's defaults.
+/// A custom accent's hue and chroma when the settings hold none: the settings' defaults.
 const DEFAULT_HUE: i64 = 255;
 const DEFAULT_CHROMA: i64 = 150;
 
@@ -717,8 +698,8 @@ mod tests {
         }
     }
 
-    /// The workgroup sets `workgroup`, the device `device`; the effective values follow.
-    fn state(workgroup: &[(&str, Value)], device: &[(&str, Value)]) -> ConfigState {
+    /// The workspace sets `workspace`, the device `device`; the effective values follow.
+    fn state(workspace: &[(&str, Value)], device: &[(&str, Value)]) -> ConfigState {
         let at = |scope, items: &[(&str, Value)]| -> Vec<Entry> {
             items
                 .iter()
@@ -736,9 +717,9 @@ mod tests {
                     .find(|(k, _)| *k == e.key)
                     .map(|(_, v)| v.clone())
             };
-            effective.push(match (from(device), from(workgroup)) {
+            effective.push(match (from(device), from(workspace)) {
                 (Some(v), _) => entry(&e.key, v, Origin::Scope(Scope::Device)),
-                (None, Some(v)) => entry(&e.key, v, Origin::Scope(Scope::Workgroup)),
+                (None, Some(v)) => entry(&e.key, v, Origin::Scope(Scope::Workspace)),
                 (None, None) => entry(&e.key, e.value, Origin::Default),
             });
         }
@@ -746,7 +727,7 @@ mod tests {
             schema: Vec::new(),
             effective,
             by_scope: [
-                (Scope::Workgroup, at(Scope::Workgroup, workgroup)),
+                (Scope::Workspace, at(Scope::Workspace, workspace)),
                 (Scope::Device, at(Scope::Device, device)),
             ]
             .into(),
@@ -778,15 +759,15 @@ mod tests {
     fn a_change_writes_only_the_changed_keys() {
         let st = state(&[], &[]);
         assert_eq!(
-            write(write_for(&st, Scope::Workgroup, &high())),
+            write(write_for(&st, Scope::Workspace, &high())),
             Some((
-                Scope::Workgroup,
+                Scope::Workspace,
                 vec![(gui::THEME_CONTRAST.to_owned(), s("high"))],
                 Vec::new()
             ))
         );
         assert_eq!(
-            write(write_for(&st, Scope::Workgroup, &ThemeSettings::default())),
+            write(write_for(&st, Scope::Workspace, &ThemeSettings::default())),
             None
         );
     }
@@ -808,15 +789,15 @@ mod tests {
             ],
             &[],
         );
-        assert_eq!(tab_theme(&st, Scope::Workgroup), custom(30.0, 0.1));
+        assert_eq!(tab_theme(&st, Scope::Workspace), custom(30.0, 0.1));
         let red = ThemeSettings {
             accent: Some(Tint::Swatch(Swatch::Red)),
             ..Default::default()
         };
         assert_eq!(
-            write(write_for(&st, Scope::Workgroup, &red)),
+            write(write_for(&st, Scope::Workspace, &red)),
             Some((
-                Scope::Workgroup,
+                Scope::Workspace,
                 vec![(gui::THEME_ACCENT.to_owned(), s("red"))],
                 Vec::new()
             ))
@@ -827,9 +808,9 @@ mod tests {
     fn a_custom_accent_writes_its_numbers() {
         let st = state(&[], &[]);
         assert_eq!(
-            write(write_for(&st, Scope::Workgroup, &custom(30.0, 0.1))),
+            write(write_for(&st, Scope::Workspace, &custom(30.0, 0.1))),
             Some((
-                Scope::Workgroup,
+                Scope::Workspace,
                 vec![
                     (gui::THEME_ACCENT.to_owned(), s("custom")),
                     (gui::THEME_ACCENT_HUE.to_owned(), Value::Int(30)),
@@ -849,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn use_the_workgroups_unsets_every_key_on_the_device() {
+    fn use_the_workspaces_unsets_every_key_on_the_device() {
         let all = [
             (gui::THEME_PREFERENCE, s("dark")),
             (gui::THEME_CONTRAST, s("low")),
@@ -859,7 +840,7 @@ mod tests {
             (gui::LOCALE, s("ja")),
         ];
         assert_eq!(
-            write(Some(use_the_workgroups(&state(&[], &all)))),
+            write(Some(use_the_workspaces(&state(&[], &all)))),
             Some((
                 Scope::Device,
                 Vec::new(),
@@ -879,12 +860,11 @@ mod tests {
     }
 
     #[test]
-    fn use_the_workgroups_unsets_only_what_the_device_sets() {
-        // A bridge without `gui.locale` (or a device without its own) never sees it unset:
-        // the bridge would refuse the whole write over an unknown key.
+    fn use_the_workspaces_unsets_only_what_the_device_sets() {
+        // A device without its own `gui.locale` never sees it unset.
         let st = state(&[], &[(gui::THEME_CONTRAST, s("low"))]);
         assert_eq!(
-            write(Some(use_the_workgroups(&st))),
+            write(Some(use_the_workspaces(&st))),
             Some((
                 Scope::Device,
                 Vec::new(),
@@ -915,7 +895,7 @@ mod tests {
                 Vec::new()
             ))
         );
-        let unset = Some(use_the_workgroups(&state(
+        let unset = Some(use_the_workspaces(&state(
             &[],
             &[(gui::THEME_CONTRAST, s("low")), (gui::LOCALE, s("en"))],
         )));
@@ -934,7 +914,7 @@ mod tests {
     #[test]
     fn an_overridden_key_keeps_the_devices_look() {
         let st = state(&[], &[(gui::THEME_CONTRAST, s("low"))]);
-        let shown = expected_theme(&st, Scope::Workgroup, &high(), true);
+        let shown = expected_theme(&st, Scope::Workspace, &high(), true);
         assert_eq!(shown.contrast, Contrast::Low);
         // On the device tab the edit is what shows.
         let shown = expected_theme(&st, Scope::Device, &high(), true);
@@ -973,17 +953,16 @@ mod tests {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
         let text = drawn(&mut AppearancePage::default(), &cx);
-        assert!(text.contains("Workgroup"), "{text}");
+        assert!(text.contains("Workspace"), "{text}");
         assert!(text.contains("Device"), "{text}");
         assert!(text.contains("This device uses its own contrast"), "{text}");
     }
 
     #[test]
-    fn the_device_tab_says_what_it_takes_from_the_workgroup() {
+    fn the_device_tab_says_what_it_takes_from_the_workspace() {
         let st = state(
             &[(gui::THEME_PREFERENCE, s("dark"))],
             &[(gui::THEME_CONTRAST, s("low"))],
@@ -992,14 +971,13 @@ mod tests {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
         let mut page = AppearancePage::with_tab(Scope::Device);
         let text = drawn(&mut page, &cx);
-        assert!(text.contains("light/dark: from workgroup"), "{text}");
+        assert!(text.contains("light/dark: from workspace"), "{text}");
         assert!(text.contains("accent, language: default"), "{text}");
-        assert!(text.contains("Use the workgroup's"), "{text}");
+        assert!(text.contains("Use the workspace's"), "{text}");
     }
 
     #[test]
@@ -1013,8 +991,7 @@ mod tests {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
         let ctx = crate::test_support::japanese_ctx();
         let mut page = AppearancePage::with_tab(Scope::Device);
@@ -1023,28 +1000,27 @@ mod tests {
         });
         for ja in [
             "外観",
-            "ワークグループ",
+            "ワークスペース",
             "デバイス",
-            "ライト/ダーク: ワークグループから",
+            "ライト/ダーク: ワークスペースから",
             "アクセント、言語: デフォルト",
-            "ワークグループの設定を使う",
+            "ワークスペースの設定を使う",
         ] {
             assert!(text.contains(ja), "{ja} missing from {text}");
         }
-        assert!(!text.contains("Use the workgroup's"), "{text}");
+        assert!(!text.contains("Use the workspace's"), "{text}");
     }
 
     #[test]
     fn unavailable_draws_the_reason() {
         let cx = AppearanceCtx {
             state: None,
-            unavailable: Some(bridge_down()),
+            unavailable: Some(Message::new("sapphire-unavailable-server").arg("app", "notes")),
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
         let text = drawn(&mut AppearancePage::default(), &cx);
-        assert!(text.contains("sapphire-bridge is not running"), "{text}");
+        assert!(text.contains("The notes server is not available"), "{text}");
     }
 
     #[test]
@@ -1054,8 +1030,7 @@ mod tests {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
         let mut page = AppearancePage::default();
         assert!(!page.on_outcome(&Ok(crate::client::CommandOutput::Done)));
@@ -1065,35 +1040,31 @@ mod tests {
     }
 
     #[test]
-    fn without_a_workgroup_there_are_no_tabs() {
-        // No workgroup: the bridge keeps the workgroup's keys in the device file, so the
-        // device "sets" them all; the page must not call that an override.
+    fn without_a_workspace_the_device_is_the_one_tab() {
         let st = state(&[], &[(gui::THEME_CONTRAST, s("low"))]);
         let cx = AppearanceCtx {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: false,
-            language: true,
+            workspace: false,
         };
-        let mut page = AppearancePage::with_tab(Scope::Device);
+        let mut page = AppearancePage::default();
         let text = drawn(&mut page, &cx);
-        assert!(!text.contains("Workgroup"), "{text}");
+        assert!(!text.contains("Workspace"), "{text}");
         assert!(!text.contains("uses its own"), "{text}");
-        assert_eq!(page.tab(), Some(Scope::Workgroup));
+        assert_eq!(page.tab(), Some(Scope::Device));
     }
 
     #[test]
-    fn without_a_workgroup_the_device_file_is_not_an_overlay() {
-        // The same file answers for both scopes: its old values must not mask the edit.
+    fn on_the_workspaces_tab_the_devices_own_still_shows() {
         let st = state(
             &[(gui::THEME_CONTRAST, s("low"))],
             &[(gui::THEME_CONTRAST, s("low"))],
         );
-        let shown = expected_theme(&st, Scope::Workgroup, &high(), false);
-        assert_eq!(shown.contrast, Contrast::High);
-        let shown = expected_theme(&st, Scope::Workgroup, &high(), true);
+        let shown = expected_theme(&st, Scope::Workspace, &high(), true);
         assert_eq!(shown.contrast, Contrast::Low);
+        let shown = expected_theme(&st, Scope::Device, &high(), true);
+        assert_eq!(shown.contrast, Contrast::High);
     }
 
     // ── the language ────────────────────────────────────────────────────────
@@ -1166,7 +1137,7 @@ mod tests {
             &[(gui::THEME_CONTRAST, s("high"))],
             &[(gui::THEME_ACCENT, s("red"))],
         );
-        for tab in [Scope::Workgroup, Scope::Device] {
+        for tab in [Scope::Workspace, Scope::Device] {
             assert_eq!(
                 write(locale_write(&st, tab, &ja())),
                 Some((tab, vec![(gui::LOCALE.to_owned(), s("ja"))], Vec::new())),
@@ -1220,26 +1191,24 @@ mod tests {
     }
 
     #[test]
-    fn a_workgroup_choice_keeps_the_devices_language() {
+    fn a_workspace_choice_keeps_the_devices_language() {
         let st = state(&[], &[(gui::LOCALE, s("en"))]);
         let ctx = crate::test_support::english_ctx();
         let sent = write(changed(
             &ctx,
             &st,
-            &language_change(Scope::Workgroup, ja()),
+            &language_change(Scope::Workspace, ja()),
             true,
         ));
         assert_eq!(
             sent,
             Some((
-                Scope::Workgroup,
+                Scope::Workspace,
                 vec![(gui::LOCALE.to_owned(), s("ja"))],
                 Vec::new()
             ))
         );
         assert_eq!(i18n::current(&ctx).to_string(), "en");
-        // Without a workgroup both scopes are one file: the choice is what shows.
-        assert_eq!(expected_language(&st, Scope::Workgroup, &ja(), false), ja());
     }
 
     #[test]
@@ -1276,10 +1245,9 @@ mod tests {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
-        for tab in [Scope::Workgroup, Scope::Device] {
+        for tab in [Scope::Workspace, Scope::Device] {
             let mut page = AppearancePage::with_tab(tab);
             let text = drawn(&mut page, &cx);
             assert!(text.contains("Language"), "{tab:?}: {text}");
@@ -1294,48 +1262,27 @@ mod tests {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
         let text = drawn(&mut AppearancePage::default(), &cx);
         assert!(text.contains("This device uses its own language"), "{text}");
         let mut page = AppearancePage::with_tab(Scope::Device);
         let text = drawn(&mut page, &cx);
-        assert!(text.contains("Use the workgroup's"), "{text}");
+        assert!(text.contains("Use the workspace's"), "{text}");
         assert!(!text.contains("language: "), "{text}");
     }
 
     #[test]
-    fn the_device_tab_says_the_language_is_the_workgroups() {
+    fn the_device_tab_says_the_language_is_the_workspaces() {
         let st = state(&[(gui::LOCALE, s("ja"))], &[]);
         let cx = AppearanceCtx {
             state: Some(&st),
             unavailable: None,
             busy: false,
-            workgroup: true,
-            language: true,
+            workspace: true,
         };
         let mut page = AppearancePage::with_tab(Scope::Device);
         let text = drawn(&mut page, &cx);
-        assert!(text.contains("language: from workgroup"), "{text}");
-    }
-
-    #[test]
-    fn a_bridge_without_the_language_says_so() {
-        let st = state(&[], &[]);
-        let cx = AppearanceCtx {
-            state: Some(&st),
-            unavailable: None,
-            busy: false,
-            workgroup: true,
-            language: false,
-        };
-        let text = drawn(&mut AppearancePage::default(), &cx);
-        assert!(
-            text.contains("this sapphire-bridge does not know the language setting"),
-            "{text}"
-        );
-        // The theme is still there.
-        assert!(text.contains("Workgroup"), "{text}");
+        assert!(text.contains("language: from workspace"), "{text}");
     }
 }

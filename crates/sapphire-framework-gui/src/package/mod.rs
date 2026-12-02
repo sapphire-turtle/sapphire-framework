@@ -1,5 +1,5 @@
 //! A desktop app as a cargo-packager package (#357, #403): what its `main`, its window and
-//! its `update` share with Sapphire Bridge's (#363).
+//! its `update` share.
 //!
 //! An [`AppPackage`] names the package (corundum's [`PackageSpec`]), where it is released and
 //! the service its first run offers to keep running. With it:

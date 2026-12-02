@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use sapphire_backend::protocol as proto;
-use sapphire_framework_server::{AppServer, BridgeConnector, Settings, serve_restarting};
+use sapphire_framework_server::{AppServer, Settings, serve_restarting};
 use sapphire_ipc::{ClientInfo, Endpoint, connect_or_absent};
 use sapphire_workspace::AppContext;
 use serde_json::json;
@@ -31,7 +31,6 @@ async fn a_failed_restart_is_logged() {
             AppServer::new(&CTX, "0.0.0")
                 .endpoint(endpoint.clone())
                 .selection_file(selection.clone())
-                .bridge_connector(BridgeConnector::new(|| async { Ok(None) }))
         }
     }));
     let deadline = tokio::time::Instant::now() + DEADLINE;

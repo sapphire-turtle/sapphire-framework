@@ -1,10 +1,9 @@
-//! `<app> config` (#314): this application's settings and the bridge's, by key.
+//! `<app> config` (#314): this application's settings, the framework's among them, by key.
 //!
 //! With the app server running, every command goes to it over the app connection
-//! (`config.*`, which it answers merged with the bridge's), and a write reports which
-//! process awaits a restart; `--restart` restarts them, the bridge first. With no server
-//! running, the command reads and writes this application's files itself, with the same
-//! checks; the bridge's keys then need `sapphire-bridge config`.
+//! (`config.*`), and a write says whether the server awaits a restart; `--restart` restarts
+//! it. With no server running, the command reads and writes this application's files
+//! itself, with the same checks.
 //!
 //! See `docs/superpowers/specs/2026-10-22-app-settings-design.md`, "`<app> config`".
 
@@ -12,8 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_backend::protocol as proto;
-use sapphire_bridge_client::BridgeClient;
-use sapphire_framework_settings::{Op, Process, Registry, Scope, SettingDef, apply, get, list};
+use sapphire_bridge_api::{
+    CONFIG_GET, CONFIG_LIST, CONFIG_SCHEMA, CONFIG_SET, CONFIG_UNSET, ConfigGetParams,
+    ConfigListParams, ConfigListResult, ConfigSchemaResult, ConfigSetParams, ConfigUnsetParams,
+    ConfigWriteResult, Entry,
+};
+use sapphire_framework_settings::{Op, Registry, Scope, apply, get, list};
 use sapphire_ipc::{ClientInfo, Endpoint};
 use sapphire_workspace::AppContext;
 
@@ -48,8 +51,8 @@ pub enum AppConfigCommand {
         /// Read a secret from standard input even on a terminal.
         #[arg(long)]
         stdin: bool,
-        /// Restart what the change waits for afterwards — the bridge, then this
-        /// application's server — and wait until they are back.
+        /// Restart this application's server afterwards if the change waits for it, and
+        /// wait until it is back.
         #[arg(long)]
         restart: bool,
     },
@@ -61,8 +64,8 @@ pub enum AppConfigCommand {
         /// Which scope's file to remove from (default: each key's own).
         #[command(flatten)]
         scope: AppScopeFlags,
-        /// Restart what the change waits for afterwards — the bridge, then this
-        /// application's server — and wait until they are back.
+        /// Restart this application's server afterwards if the change waits for it, and
+        /// wait until it is back.
         #[arg(long)]
         restart: bool,
     },
@@ -72,12 +75,9 @@ pub enum AppConfigCommand {
 #[derive(Debug, Clone, Copy, clap::Args)]
 pub struct AppScopeFlags {
     /// This device's file.
-    #[arg(long, conflicts_with_all = ["workgroup", "workspace"])]
-    device: bool,
-    /// The workgroup's file (the bridge's settings only).
     #[arg(long, conflicts_with = "workspace")]
-    workgroup: bool,
-    /// The selected workspace's file (this application's settings only).
+    device: bool,
+    /// The selected workspace's file.
     #[arg(long)]
     workspace: bool,
 }
@@ -87,8 +87,6 @@ impl AppScopeFlags {
     pub fn scope(&self) -> Option<Scope> {
         if self.device {
             Some(Scope::Device)
-        } else if self.workgroup {
-            Some(Scope::Workgroup)
         } else if self.workspace {
             Some(Scope::Workspace)
         } else {
@@ -96,9 +94,6 @@ impl AppScopeFlags {
         }
     }
 }
-
-/// What `list` prints under the server's keys when the bridge's are missing.
-const BRIDGE_NOT_SHOWN: &str = "sapphire-bridge is not running; its settings are not shown";
 
 /// How long `--restart` waits for the app server to answer again.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(30);
@@ -116,12 +111,7 @@ pub(super) async fn config<A: AppSettings + Clone>(
 ) -> Result<i32> {
     let app = ctx.app_name;
     let Some(client) = super::try_connect_app(app, version).await? else {
-        // Only `list` speaks of the bridge, and only to say whether it runs.
-        let bridge_running = matches!(command, AppConfigCommand::List { .. })
-            && sapphire_ipc::probe(&Endpoint::for_bridge()?)
-                .await
-                .unwrap_or(false);
-        let printed = offline(ctx, Arc::new(owner), command, bridge_running)?;
+        let printed = offline(ctx, Arc::new(owner), command)?;
         for line in printed.out {
             println!("{line}");
         }
@@ -138,9 +128,8 @@ pub(super) async fn config<A: AppSettings + Clone>(
 /// A write's result, or — when the batch was rejected and its keys named — `None` after
 /// printing the error and one `{key}: {message}` line per key.
 fn rejected_batch<T>(result: sapphire_ipc::Result<T>) -> Option<sapphire_ipc::Result<T>> {
-    use sapphire_bridge_client::ConfigFieldErrorsExt;
     if let Err(err @ sapphire_ipc::Error::Rpc(rpc)) = &result
-        && let Some(fields) = sapphire_bridge_api::ConfigFieldErrors::from_rpc(rpc)
+        && let Some(fields) = sapphire_bridge_api::ConfigFieldErrors::from_data(rpc.data.as_ref())
     {
         eprintln!("{err}");
         for line in fields.lines() {
@@ -158,40 +147,37 @@ async fn online(
     version: &str,
     command: AppConfigCommand,
 ) -> Result<i32> {
-    let bridge = BridgeClient::relayed(Arc::clone(&client), sapphire_ipc::runtime_dir()?);
-    let (written, restart, schema) = match command {
+    let (written, restart) = match command {
         AppConfigCommand::List { scope, show_origin } => {
-            let entries = bridge.config_list(scope.scope()).await?.entries;
-            for line in sapphire_bridge_api::describe_entries(&entries, show_origin) {
+            let listed: ConfigListResult = client
+                .call(
+                    CONFIG_LIST,
+                    ConfigListParams {
+                        scope: scope.scope(),
+                    },
+                )
+                .await?;
+            for line in sapphire_bridge_api::describe_entries(&listed.entries, show_origin) {
                 println!("{line}");
-            }
-            // The workspace scope is the server's alone: nothing of the bridge's is missing.
-            if scope.scope() != Some(Scope::Workspace)
-                && !has_bridge(&bridge.config_schema().await?.settings)
-            {
-                println!("{BRIDGE_NOT_SHOWN}");
             }
             return Ok(0);
         }
         AppConfigCommand::Get { key } => {
-            let lines = match bridge.config_get(&key).await {
-                Ok(entry) => sapphire_bridge_api::describe_entries(&[entry], false),
-                Err(sapphire_ipc::Error::NotRunning(_)) => {
-                    eprintln!(
-                        "unknown setting {key} (or sapphire-bridge, which may know it, is not running)"
-                    );
-                    return Ok(1);
+            let entry: sapphire_ipc::Result<Entry> =
+                client.call(CONFIG_GET, ConfigGetParams { key }).await;
+            match entry {
+                Ok(entry) => {
+                    for line in sapphire_bridge_api::describe_entries(&[entry], false) {
+                        println!("{line}");
+                    }
+                    return Ok(0);
                 }
                 // On stderr: `$(<app> config get k)` must not take it for the value.
                 Err(err) => {
                     eprintln!("{err}");
                     return Ok(1);
                 }
-            };
-            for line in lines {
-                println!("{line}");
             }
-            return Ok(0);
         }
         AppConfigCommand::Set {
             entries,
@@ -199,97 +185,61 @@ async fn online(
             stdin,
             restart,
         } => {
-            let schema = bridge.config_schema().await?.settings;
-            // Checked here, not left to the server: `parse_entries` needs each key's kind to
-            // read `key=value`, so a key missing from the schema would fail as unknown before
-            // the server could say that the bridge, which may know it, is not running.
-            if !has_bridge(&schema)
-                && let Some(key) = entries
-                    .iter()
-                    .map(|e| e.split_once('=').map_or(e.as_str(), |(key, _)| key))
-                    .find(|key| !schema.iter().any(|d| d.key == *key))
-            {
-                return Err(Error::Config(format!(
-                    "unknown setting {key} (or sapphire-bridge, which may know it, is not running)"
-                )));
-            }
-            let entries = sapphire_bridge_api::parse_entries(&schema, &entries, stdin)
+            let schema: ConfigSchemaResult =
+                client.call(CONFIG_SCHEMA, serde_json::json!({})).await?;
+            let entries = sapphire_bridge_api::parse_entries(&schema.settings, &entries, stdin)
                 .map_err(Error::Config)?;
-            (
-                {
-                    let result = bridge.config_set(scope.scope(), entries).await;
-                    let Some(result) = rejected_batch(result) else {
-                        return Ok(1);
-                    };
-                    result?
-                },
-                restart,
-                Some(schema),
-            )
+            let result: sapphire_ipc::Result<ConfigWriteResult> = client
+                .call(
+                    CONFIG_SET,
+                    ConfigSetParams {
+                        scope: scope.scope(),
+                        entries,
+                        dry_run: false,
+                    },
+                )
+                .await;
+            let Some(result) = rejected_batch(result) else {
+                return Ok(1);
+            };
+            (result?, restart)
         }
         AppConfigCommand::Unset {
             keys,
             scope,
             restart,
-        } => (
-            {
-                let result = bridge.config_unset(scope.scope(), keys).await;
-                let Some(result) = rejected_batch(result) else {
-                    return Ok(1);
-                };
-                result?
-            },
-            restart,
-            None,
-        ),
+        } => {
+            let result: sapphire_ipc::Result<ConfigWriteResult> = client
+                .call(
+                    CONFIG_UNSET,
+                    ConfigUnsetParams {
+                        scope: scope.scope(),
+                        keys,
+                        dry_run: false,
+                    },
+                )
+                .await;
+            let Some(result) = rejected_batch(result) else {
+                return Ok(1);
+            };
+            (result?, restart)
+        }
     };
 
-    // Which process each pending key waits on, through the schema; a key it does not list
-    // is the bridge's, as an older bridge's definitions are.
-    let schema = match schema {
-        Some(schema) => schema,
-        None => bridge.config_schema().await?.settings,
-    };
-    let waits_on = |process: Process| {
-        written.pending_restart.iter().any(|key| {
-            schema
-                .iter()
-                .find(|d| d.key == *key)
-                .map_or(Process::Bridge, |d| d.process)
-                == process
-        })
-    };
-    let (bridge_waits, app_waits) = (waits_on(Process::Bridge), waits_on(Process::App));
+    let waits = !written.pending_restart.is_empty();
     if !restart {
-        if bridge_waits {
-            println!("restart required: sapphire-bridge");
-        }
-        if app_waits {
+        if waits {
             println!("restart required: {app} server");
         }
         return Ok(0);
     }
-    if !bridge_waits && !app_waits {
+    if !waits {
         println!("nothing awaits a restart");
         return Ok(0);
     }
-    // The bridge first: the app server's restart would only reconnect to the old one.
-    if bridge_waits {
-        // Relayed, the call returns once the new bridge answers.
-        bridge.restart().await?;
-        println!("sapphire-bridge restarted");
-    }
-    if app_waits {
-        restart_app_server(&client, app, version).await?;
-        println!("the {app} server restarted");
-    }
+    restart_app_server(&client, app, version).await?;
+    println!("the {app} server restarted");
     Ok(0)
-}
-
-/// Whether `schema` holds any of the bridge's settings: it does whenever the bridge
-/// answered the server.
-fn has_bridge(schema: &[SettingDef]) -> bool {
-    schema.iter().any(|d| d.process == Process::Bridge)
 }
 
 /// Ask the app server `client` is connected to to restart, and wait until it is back.
@@ -376,12 +326,11 @@ impl Printed {
 /// checks a starting server runs do not stop the command, so it can repair a file the
 /// server refuses: `list` and `get` answer and add the checks' error as a warning, and a
 /// write is accepted when the edited files pass the owners' checks. A file that does not
-/// parse at all is an error naming it. `bridge_running` says which line `list` ends with.
+/// parse at all is an error naming it.
 fn offline(
     ctx: &'static AppContext,
     owner: Arc<dyn AppSettings>,
     command: AppConfigCommand,
-    bridge_running: bool,
 ) -> Result<Printed> {
     let app = ctx.app_name;
     // Checked before anything is written: the user asked for a restart, and a write that
@@ -406,11 +355,7 @@ fn offline(
         printed.err.splice(0..0, warning.clone());
         printed
     };
-    let bridge_key = |key: &str| {
-        Printed::failed(format!(
-            "the {app} server is not running; start it, or use sapphire-bridge config for {key}"
-        ))
-    };
+    let unknown = |key: &str| Printed::failed(format!("unknown setting {key}"));
     let written = || {
         Ok(Printed::ok(vec![format!(
             "the {app} server is not running; it applies these settings when it starts"
@@ -418,25 +363,13 @@ fn offline(
     };
     match command {
         AppConfigCommand::List { scope, show_origin } => {
-            // The workgroup scope is the bridge's alone.
-            let entries = match scope.scope() {
-                Some(Scope::Workgroup) => Vec::new(),
-                scope => list(reg, scope, None)?,
-            };
-            let mut out = sapphire_bridge_api::describe_entries(&entries, show_origin);
-            // The bridge's settings reach this command through the server alone.
-            if scope.scope() != Some(Scope::Workspace) {
-                out.push(if bridge_running {
-                    format!("start the {app} server to see sapphire-bridge's settings")
-                } else {
-                    BRIDGE_NOT_SHOWN.to_owned()
-                });
-            }
+            let entries = list(reg, scope.scope(), None)?;
+            let out = sapphire_bridge_api::describe_entries(&entries, show_origin);
             Ok(warned(Printed::ok(out)))
         }
         AppConfigCommand::Get { key } => {
             if reg.def(&key).is_err() {
-                return Ok(warned(bridge_key(&key)));
+                return Ok(warned(unknown(&key)));
             }
             Ok(warned(match get(reg, &key) {
                 Ok(entry) => Printed::ok(sapphire_bridge_api::describe_entries(&[entry], false)),
@@ -453,7 +386,7 @@ fn offline(
                 .iter()
                 .map(|e| e.split_once('=').map_or(e.as_str(), |(key, _)| key));
             if let Some(key) = keys.into_iter().find(|key| !own(reg, key)) {
-                return Ok(bridge_key(key));
+                return Ok(unknown(key));
             }
             let entries = sapphire_bridge_api::parse_entries(&reg.schema(), &entries, stdin)
                 .map_err(Error::Config)?;
@@ -469,7 +402,7 @@ fn offline(
         }
         AppConfigCommand::Unset { keys, scope, .. } => {
             if let Some(key) = keys.iter().find(|key| !own(reg, key)) {
-                return Ok(bridge_key(key));
+                return Ok(unknown(key));
             }
             let ops = keys.into_iter().map(|key| Op::Unset { key }).collect();
             apply(reg, scope.scope(), ops)?;
@@ -503,7 +436,6 @@ mod tests {
     fn each_scope_flag_names_its_scope() {
         for (flag, scope) in [
             ("--device", Some(Scope::Device)),
-            ("--workgroup", Some(Scope::Workgroup)),
             ("--workspace", Some(Scope::Workspace)),
         ] {
             let AppConfigCommand::List { scope: flags, .. } = parse(&["list", flag]).unwrap()
@@ -520,13 +452,9 @@ mod tests {
 
     #[test]
     fn the_scope_flags_exclude_each_other() {
-        for pair in [
-            ["--device", "--workgroup"],
-            ["--device", "--workspace"],
-            ["--workgroup", "--workspace"],
-        ] {
-            assert!(parse(&["list", pair[0], pair[1]]).is_err(), "{pair:?}");
-        }
+        assert!(parse(&["list", "--device", "--workspace"]).is_err());
+        // The workgroup's file went with the bridge (#442).
+        assert!(parse(&["list", "--workgroup"]).is_err());
     }
 
     #[test]

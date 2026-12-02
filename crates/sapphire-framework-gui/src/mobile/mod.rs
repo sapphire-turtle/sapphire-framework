@@ -1,8 +1,8 @@
-//! A sapphire app on a phone: the bridge, the app server and the window in one process.
+//! A sapphire app on a phone: the app server and the window in one process.
 //!
-//! A desktop app is a pure client of two service-managed processes. A phone has no service
-//! manager and no shared directory, so the app hosts both itself, for as long as it runs,
-//! and they talk over the in-process IPC carrier — no Unix socket, whose path an iOS
+//! A desktop app is a pure client of a service-managed app server. A phone has no service
+//! manager and no shared directory, so the app hosts its server itself, for as long as it
+//! runs, and the window talks to it over the in-process IPC carrier — no Unix socket, whose path an iOS
 //! container would overflow. Everything above the carrier is the desktop's: the same
 //! handshakes, the same [`FrameworkClient`](crate::client::FrameworkClient), the same views.
 //!
@@ -27,7 +27,8 @@ pub use android::{AndroidApp, run_android};
 
 /// Builds the app's server once the directories are in place. It initialises the app's
 /// own `AppContext` (`CTX.init(AppKind::Server)`: this process is the server) and returns
-/// the server with sync mounted, exactly as its `serve` does.
+/// the server with sync mounted (`AppServer::p2p`) and, for an app that searches, its
+/// embedder (`AppServer::embed_factory`), exactly as its `serve` does.
 pub type BuildServer =
     Box<dyn FnOnce() -> Result<AppServer, Box<dyn std::error::Error + Send + Sync>> + Send>;
 
@@ -61,7 +62,7 @@ impl MobileOptions {
 /// Whether the app has started in this process.
 ///
 /// A phone app starts once per process: the directories are set through the environment,
-/// the bridge holds its lock, the server its database, and winit's event loop cannot be
+/// the server holds its database, and winit's event loop cannot be
 /// made twice. Android may still call the entry again in the same process — when it
 /// recreates the activity for a configuration change the manifest does not handle — and
 /// the only clean answer to that is a fresh process.
@@ -91,20 +92,14 @@ pub fn workspaces_dir(base: &Path) -> PathBuf {
 /// Point every directory the framework resolves at `base`, the app's private storage.
 ///
 /// `dirs` finds nothing on Android or iOS (it reads only `$HOME`), so the framework's
-/// overrides are set instead: the IPC runtime directory, the bridge's directory, and the
-/// app's data, cache and config roots. Each is created, and so is the folder new workspaces
+/// overrides are set instead: the IPC runtime directory and the app's data, cache and config
+/// roots. Each is created, and so is the folder new workspaces
 /// go in — `<data dir>/workspaces`, as on a desktop, where the default one is
 /// `<data dir>/workspaces/default`.
 ///
 /// Call it before anything reads them, and before this process starts threads of its own.
 pub fn prepare_dirs(base: &Path, app_name: &str) -> io::Result<()> {
-    let mut vars = vec![
-        (sapphire_ipc::RUNTIME_DIR_ENV.to_owned(), base.join("run")),
-        (
-            sapphire_framework_bridge::BRIDGE_DIR_ENV.to_owned(),
-            base.join("bridge"),
-        ),
-    ];
+    let mut vars = vec![(sapphire_ipc::RUNTIME_DIR_ENV.to_owned(), base.join("run"))];
     for category in ["data", "cache", "config"] {
         vars.push((app_dir_env_var(app_name, category), base.join(category)));
     }
@@ -120,25 +115,13 @@ pub fn prepare_dirs(base: &Path, app_name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Start the bridge and the app server inside this process, on the current runtime.
+/// Start the app server inside this process, on the current runtime.
 ///
-/// The carrier is switched to in-process first, so neither binds a socket. A failure is
-/// logged, not returned: the window still opens, and Settings shows the process that is
-/// missing — which is where a person looks.
-pub async fn start_services(version: &'static str, build: BuildServer) {
+/// The carrier is switched to in-process first, so it binds no socket. A failure is logged,
+/// not returned: the window still opens, and Settings shows that the server is missing —
+/// which is where a person looks.
+pub async fn start_services(build: BuildServer) {
     sapphire_ipc::set_carrier(Carrier::InProcess);
-    match sapphire_framework_bridge::serve_in_process(version).await {
-        Ok(task) => {
-            tokio::spawn(async move {
-                match task.await {
-                    Ok(Ok(())) => tracing::info!("the bridge stopped"),
-                    Ok(Err(err)) => tracing::error!("the bridge stopped: {err}"),
-                    Err(err) => tracing::error!("the bridge task failed: {err}"),
-                }
-            });
-        }
-        Err(err) => tracing::error!("could not start the bridge: {err}"),
-    }
     match build() {
         Ok(server) => {
             tokio::spawn(async move {
@@ -198,7 +181,6 @@ mod tests {
         prepare_dirs(tmp.path(), "sapphire-mobiletest").unwrap();
         for (var, sub) in [
             ("SAPPHIRE_RUNTIME_DIR", "run"),
-            ("SAPPHIRE_BRIDGE_DIR", "bridge"),
             ("SAPPHIRE_MOBILETEST_DATA_DIR", "data"),
             ("SAPPHIRE_MOBILETEST_CACHE_DIR", "cache"),
             ("SAPPHIRE_MOBILETEST_CONFIG_DIR", "config"),

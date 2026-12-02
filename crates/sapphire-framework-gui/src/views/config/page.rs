@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::theme::Swatch;
-use sapphire_bridge_api::settings::{Apply, Process};
+use sapphire_bridge_api::settings::Apply;
 use sapphire_bridge_api::{EntryValue, Kind, Origin, Scope, SettingDef};
 
-use crate::client::{Command, CommandError, CommandOutput, ConfigState, Conn};
+use crate::client::{Command, CommandError, CommandOutput, ConfigState};
 
 use super::super::{ViewCtx, error_text_line, register, unavailable};
 use super::model::{Drafts, Edit, PageSpec, origin_label, route_errors, tab_enabled};
@@ -132,16 +132,12 @@ impl ConfigPage {
         }
         let tab = self.tab;
 
-        let bridge_up = matches!(cx.snapshot.bridge, Conn::Up(_));
         let defs: Vec<&SettingDef> = spec
             .keys
             .iter()
             .filter_map(|key| state.schema.iter().find(|d| d.key == *key))
             .filter(|d| d.allows(tab))
             .collect();
-        if !bridge_up && defs.iter().any(|d| d.process == Process::Bridge) {
-            ui.colored_label(warn(ui), tr!(ui, "sapphire-bridge-not-running"));
-        }
         let draft = drafts.get_mut(&spec.section, tab);
         self.changed = draft.on_reload(state, tab);
         ui.add_space(4.0);
@@ -160,7 +156,7 @@ impl ConfigPage {
                 },
             };
             let edit = draft.edits.get(&def.key);
-            let editable = editable(def, bridge_up) && !cx.busy;
+            let editable = !cx.busy;
             let mut new_edit = None;
             let mut forget = false;
             ui.push_id((&spec.section, tab, &def.key), |ui| {
@@ -315,11 +311,6 @@ fn warn(ui: &egui::Ui) -> egui::Color32 {
     crate::theme::current(ui.ctx()).text(Swatch::WARNING)
 }
 
-/// Whether a key can be edited: a bridge key needs the bridge.
-fn editable(def: &SettingDef, bridge_up: bool) -> bool {
-    bridge_up || def.process != Process::Bridge
-}
-
 /// The message naming a tab.
 fn tab_label(scope: Scope) -> &'static str {
     super::super::appearance::scope_id(scope)
@@ -327,37 +318,29 @@ fn tab_label(scope: Scope) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_backend::protocol::{CurrentWorkspace, StatusReport, SyncStatusResult};
+    use sapphire_backend::protocol::{CurrentWorkspace, SyncStatusResult};
     use sapphire_bridge_api::settings::SecretState;
     use sapphire_bridge_api::{ConfigFieldError, ConfigWriteResult, Entry, Kind, Value};
 
     use super::super::model::pages;
     use super::super::widgets::secret_id;
-    use super::super::widgets::tests::{def, drawn_text, every_kind, remembered};
+    use super::super::widgets::tests::{drawn_text, every_kind, remembered};
     use super::*;
-    use crate::client::{ServerState, Snapshot};
+    use crate::client::{Conn, ServerState, Snapshot};
     use crate::test_support::render;
 
     fn snapshot(workspace: bool) -> Snapshot {
         Snapshot {
             fetched: true,
-            bridge: Conn::Absent,
-            server: Conn::Up(ServerState {
-                info: StatusReport {
-                    running: true,
-                    version: Some("1".into()),
-                    pid: Some(1),
-                    managed_by: None,
-                    app: vec![],
-                },
-                current: workspace.then(|| CurrentWorkspace {
+            server: Conn::Up(ServerState::for_tests(
+                workspace.then(|| CurrentWorkspace {
                     root: "/x/notes".into(),
                     reachable: true,
                     workspace_id: None,
                     sync: SyncStatusResult::not_synced(),
                 }),
-                update: None,
-            }),
+                None,
+            )),
         }
     }
 
@@ -440,34 +423,6 @@ mod tests {
             assert_eq!(page.tab, tab);
         }
         assert!(drafts.dirty_sections().is_empty());
-    }
-
-    #[test]
-    fn a_bridge_key_is_read_only_without_a_bridge() {
-        let mut bridge_key = def("embed.x", Kind::String { non_empty: false });
-        bridge_key.process = Process::Bridge;
-        assert!(!editable(&bridge_key, false));
-        assert!(editable(&bridge_key, true));
-        assert!(editable(&def("app.x", Kind::Bool), false));
-        render([600.0, 400.0], |ui| {
-            assert!(value_widget(ui, &bridge_key, Scope::Device, None, None, false).is_none());
-        });
-        let state = ConfigState {
-            schema: vec![bridge_key],
-            ..Default::default()
-        };
-        let snapshot = snapshot(false);
-        let drawn = drawn_text(|ui| {
-            let mut page = ConfigPage::new("S");
-            page.ui(
-                ui,
-                &cx(&snapshot),
-                &spec(&state),
-                &state,
-                &mut Drafts::default(),
-            );
-        });
-        assert!(drawn.contains("sapphire-bridge is not running"), "{drawn}");
     }
 
     #[test]
@@ -698,8 +653,8 @@ mod tests {
         let mut drafts = Drafts::default();
         let mut page = ConfigPage::new("S");
         assert!(matches!(page.reload(), Command::ConfigLoad));
-        page.on_outcome(&Err("no bridge".into()), &mut drafts);
-        assert_eq!(page.errors.1, ["no bridge"]);
+        page.on_outcome(&Err("refused".into()), &mut drafts);
+        assert_eq!(page.errors.1, ["refused"]);
     }
 
     #[test]

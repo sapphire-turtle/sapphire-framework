@@ -39,9 +39,9 @@ eframe = ["gui", "sapphire-framework-gui/eframe"]
 package = ["eframe", "sapphire-framework-gui/package"]
 # `gui::views::WorkspaceExplorer` and `HistorySection`: the workspace's files, with undo.
 explorer = ["gui", "sapphire-framework-gui/explorer"]
-# `gui::mobile`: an app on a phone, hosting its bridge and server in-process over the
-# in-process IPC carrier (Android now, iOS to follow).
-mobile = ["eframe", "server", "p2p", "bridge", "ipc", "sapphire-framework-gui/mobile"]
+# `gui::mobile`: an app on a phone, hosting its server in-process over the in-process IPC
+# carrier (Android now, iOS to follow).
+mobile = ["eframe", "server", "p2p", "ipc", "sapphire-framework-gui/mobile"]
 keys = ["dep:sapphire-framework-keys", "sapphire-framework-keys/axum"]
 service = ["dep:corundum-framework-service"]
 # The app server's HTTP listener (`AppServer::http`), every route but `/metrics` behind an

@@ -47,15 +47,11 @@ const FRAMEWORK_NAMES: [&str; 5] = sapphire_framework_settings::SERVER_NAMES;
 /// The framework's tables the device file is checked under: the names it defines keys in.
 /// Every other name in the file is the application's business (an application keeps its
 /// own `[workspace]` there, say).
-const CHECKED_NAMES: [&str; 4] = ["http", "update", "net", "embed"];
+const CHECKED_NAMES: [&str; 5] = ["http", "update", "net", "embed", "gui"];
 
-/// The endpoint's and the embedder's tables, the framework's since they left the bridge
-/// (#442).
-pub(crate) const NODE_NAMES: [&str; 2] = ["net", "embed"];
-
-/// The bridge's top-level names: owned by no one here, so no key of this server takes them.
-/// `gui.*` stays the bridge's until the Appearance page moves (#442, step 4).
-pub(crate) const BRIDGE_NAMES: [&str; 1] = ["gui"];
+/// The endpoint's, the embedder's and the window's tables, the framework's since they left
+/// the bridge (#442).
+pub(crate) const NODE_NAMES: [&str; 3] = ["net", "embed", "gui"];
 
 /// An application's own settings: what they are, and a check of the edited files as a
 /// whole.
@@ -294,7 +290,68 @@ fn framework_defs(endpoints: &[HttpEndpoint]) -> Vec<SettingDef> {
         "Look for newer releases of the application, at start and once a day",
     ));
     defs.extend(node_defs());
+    defs.extend(gui_defs());
     defs
+}
+
+/// The theme and the language of the app's window (#442): the workspace's, so every device
+/// of it looks the same, and a device may override them. The server stores them and never
+/// reads them; the window does.
+pub(crate) fn gui_defs() -> Vec<SettingDef> {
+    use sapphire_bridge_api::settings::gui;
+
+    let def = |key: &str, kind: Kind, default: Value, doc: &str| SettingDef {
+        key: key.into(),
+        kind,
+        scopes: vec![Scope::Workspace],
+        overridable: true,
+        apply: Apply::Live,
+        default: Some(default),
+        section: "Appearance".into(),
+        doc: doc.into(),
+        process: Process::App,
+    };
+    let choices = |c: &[&str]| Kind::Enum {
+        choices: c.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    vec![
+        def(
+            gui::THEME_PREFERENCE,
+            choices(&["system", "light", "dark"]),
+            Value::String("system".into()),
+            "Light, dark, or the system's",
+        ),
+        def(
+            gui::THEME_CONTRAST,
+            choices(&["low", "medium", "high"]),
+            Value::String("medium".into()),
+            "How far apart text and background are",
+        ),
+        def(
+            gui::THEME_ACCENT,
+            choices(&gui::ACCENT_CHOICES),
+            Value::String("default".into()),
+            "The accent: the default, one of the theme's colours, or custom (its hue and chroma)",
+        ),
+        def(
+            gui::THEME_ACCENT_HUE,
+            Kind::Int { min: 0, max: 360 },
+            Value::Int(255),
+            "A custom accent's hue, in degrees",
+        ),
+        def(
+            gui::THEME_ACCENT_CHROMA,
+            Kind::Int { min: 0, max: 250 },
+            Value::Int(150),
+            "A custom accent's chroma, in thousandths",
+        ),
+        def(
+            gui::LOCALE,
+            Kind::String { non_empty: true },
+            Value::String("system".into()),
+            "The language: system, or a language tag such as ja or en-US",
+        ),
+    ]
 }
 
 /// The endpoint's (`net.*`) and the embedder's (`embed.*`) settings (#442, spec §6, §8).
@@ -544,10 +601,7 @@ pub(crate) fn registry(
                 "an application's top-level name is one segment, without a dot".to_owned(),
             ));
         }
-        if FRAMEWORK_NAMES.contains(&name.as_str())
-            || NODE_NAMES.contains(&name.as_str())
-            || BRIDGE_NAMES.contains(&name.as_str())
-        {
+        if FRAMEWORK_NAMES.contains(&name.as_str()) || NODE_NAMES.contains(&name.as_str()) {
             return Err(invalid(format!(
                 "`{name}` is kept by the framework, not an application's"
             )));
@@ -599,13 +653,10 @@ pub(crate) fn registry(
             ));
         }
     }
-    // No owner has this index: the bridge's names are reserved against both.
-    const NO_OWNER: usize = usize::MAX;
     let mut reserved: Vec<(&str, usize)> = FRAMEWORK_NAMES.iter().map(|n| (*n, 0)).collect();
     reserved.extend(NODE_NAMES.iter().map(|n| (*n, 0)));
     reserved.push((ctx.app_name, 1));
     reserved.extend(names.iter().map(|n| (n.as_str(), 1)));
-    reserved.extend(BRIDGE_NAMES.iter().map(|n| (*n, NO_OWNER)));
     Registry::new(
         vec![
             Arc::new(FrameworkOwner {

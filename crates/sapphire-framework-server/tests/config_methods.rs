@@ -1,29 +1,25 @@
-//! `config.*` on the app server (#314): its own settings merged with the bridge's.
+//! `config.*` on the app server (#314): its settings, the framework's and the
+//! application's.
 //!
-//! The app server answers the five methods itself: its keys from its own files, the
-//! bridge's from the bridge, and a batch of both checked on both sides before either side
-//! writes. Each test owns its `AppContext` (the directories are first-writer-wins per
-//! context), and its application's keys are named after it.
+//! Since the bridge's settings moved here (#442), the server is their only owner. Each test
+//! owns its `AppContext` (the directories are first-writer-wins per context), and its
+//! application's keys are named after it.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_bridge_api::settings::{Entry, EntryValue, Origin};
 use sapphire_bridge_api::{
-    CONFIG_LIST, CONFIG_SCHEMA, CONFIG_SET, CONFIG_UNSET, ConfigEntry, ConfigFieldError,
-    ConfigFieldErrors, ConfigListResult, ConfigSchemaResult, ConfigWriteResult,
+    CONFIG_GET, CONFIG_LIST, CONFIG_SCHEMA, CONFIG_SET, CONFIG_UNSET, ConfigEntry,
+    ConfigFieldErrors, ConfigGetParams, ConfigListParams, ConfigListResult, ConfigSchemaResult,
+    ConfigSetParams, ConfigUnsetParams, ConfigWriteResult, SettingDef,
 };
-use sapphire_bridge_client::{BridgeClient, ConfigFieldErrorsExt};
-use sapphire_framework_server::sync::testing::StubBridge;
 use sapphire_framework_server::{
-    AppServer, AppSettings, Apply, BridgeConnector, Kind, Process, Scope, Selection, SelectionFile,
-    SettingDef, Settings, Value,
+    AppServer, AppSettings, Apply, Kind, Process, Scope, Selection, SelectionFile, Settings, Value,
 };
-use sapphire_ipc::{ClientInfo, Endpoint, Error, RpcError, connect_or_absent};
+use sapphire_ipc::{Client, ClientInfo, Endpoint, Error, RpcError, connect_or_absent};
 use sapphire_workspace::AppContext;
-use serde_json::json;
 
 /// The application's settings: a note on the device or in the workspace, a level that
 /// applies on a restart, and a secret.
@@ -60,84 +56,18 @@ impl AppSettings for TestApp {
     }
 }
 
-/// The bridge's one setting, as the stub defines it.
-fn bridge_def() -> SettingDef {
-    SettingDef {
-        key: "gui.flag".into(),
-        kind: Kind::Bool,
-        scopes: vec![Scope::Device, Scope::Workgroup],
-        overridable: true,
-        apply: Apply::Restart,
-        default: Some(Value::Bool(true)),
-        section: "Network".into(),
-        doc: "bridge".into(),
-        process: Process::Bridge,
-    }
-}
-
-/// A key that left the bridge, which the bridge still defines: this server's own wins.
-fn stale_def() -> SettingDef {
-    SettingDef {
-        key: "net.discovery".into(),
-        ..bridge_def()
-    }
-}
-
-/// The bridge's one setting, as the stub lists it.
-fn bridge_entry() -> Entry {
-    Entry {
-        key: "gui.flag".into(),
-        value: EntryValue::Value(Value::Bool(true)),
-        origin: Origin::Default,
-        pending_restart: false,
-        note: None,
-    }
-}
-
-/// A stub answering `config.*` as a bridge with `gui.flag` does, every write passing.
-async fn stub() -> (StubBridge, BridgeClient) {
-    let (stub, client) = StubBridge::start_client_in(std::env::temp_dir()).await;
-    stub.answer(
-        CONFIG_SCHEMA,
-        serde_json::to_value(ConfigSchemaResult {
-            settings: vec![stale_def(), bridge_def()],
-        })
-        .unwrap(),
-    );
-    stub.answer(
-        CONFIG_LIST,
-        serde_json::to_value(ConfigListResult {
-            entries: vec![
-                Entry {
-                    key: "net.discovery".into(),
-                    ..bridge_entry()
-                },
-                bridge_entry(),
-            ],
-        })
-        .unwrap(),
-    );
-    stub.respond(CONFIG_SET, |params| {
-        Ok(json!({
-            "changed": params["entries"].as_array().unwrap().iter().map(|e| e["key"].clone()).collect::<Vec<_>>(),
-            "pending_restart": [],
-        }))
-    });
-    (stub, client)
-}
-
 /// A server for one test, and a client of its `config.*`.
 struct Fixture {
     tmp: tempfile::TempDir,
     app: &'static str,
-    config: BridgeClient,
+    config: Config,
     settings: Settings,
     server: tokio::task::JoinHandle<sapphire_framework_server::Result<()>>,
 }
 
 impl Fixture {
-    /// Serve `ctx`'s application over `bridge`, or with no bridge running.
-    async fn start(ctx: &'static AppContext, bridge: Option<BridgeClient>) -> Fixture {
+    /// Serve `ctx`'s application.
+    async fn start(ctx: &'static AppContext) -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         ctx.set_cache_dir(tmp.path().join("cache"));
         ctx.set_data_dir(tmp.path().join("data"));
@@ -146,15 +76,9 @@ impl Fixture {
         std::fs::create_dir_all(tmp.path().join("run")).unwrap();
         let endpoint = Endpoint::in_dir(ctx.app_name, tmp.path().join("run"));
 
-        let bridge = Mutex::new(bridge);
-        let connector = BridgeConnector::new(move || {
-            let next = bridge.lock().unwrap().take();
-            async move { Ok(next) }
-        });
         let server = AppServer::new(ctx, "0.0.0")
             .endpoint(endpoint.clone())
             .selection_file(tmp.path().join("selection.toml"))
-            .bridge_connector(connector)
             .app_settings(Arc::new(TestApp(ctx.app_name)))
             .unwrap();
         let settings = server.settings().expect("read").clone();
@@ -181,7 +105,7 @@ impl Fixture {
             .unwrap()
             .expect("the server is listening");
         Fixture {
-            config: BridgeClient::relayed(Arc::new(client), tmp.path().join("run")),
+            config: Config(Arc::new(client)),
             tmp,
             app: ctx.app_name,
             settings,
@@ -213,16 +137,79 @@ impl Fixture {
 
     /// Set `entries` in their home scopes.
     async fn set(&self, entries: &[(&str, Value)]) -> sapphire_ipc::Result<ConfigWriteResult> {
-        self.config
-            .config_set(
-                None,
-                entries
-                    .iter()
-                    .map(|(key, value)| ConfigEntry {
-                        key: (*key).to_owned(),
-                        value: value.clone(),
-                    })
-                    .collect(),
+        self.config.set(None, entries, false).await
+    }
+
+    /// The workspace's settings file, as it is now; empty when there is none.
+    fn workspace_file(&self, root: &Path) -> String {
+        std::fs::read_to_string(root.join(format!(".{}", self.app)).join("config.toml"))
+            .unwrap_or_default()
+    }
+}
+
+/// `config.*`, typed, over a connection to the server.
+struct Config(Arc<Client>);
+
+impl Config {
+    async fn schema(&self) -> sapphire_ipc::Result<Vec<SettingDef>> {
+        let schema: ConfigSchemaResult = self.0.call(CONFIG_SCHEMA, serde_json::json!({})).await?;
+        Ok(schema.settings)
+    }
+
+    async fn list(&self, scope: Option<Scope>) -> sapphire_ipc::Result<Vec<Entry>> {
+        let listed: ConfigListResult = self.0.call(CONFIG_LIST, ConfigListParams { scope }).await?;
+        Ok(listed.entries)
+    }
+
+    async fn get(&self, key: &str) -> sapphire_ipc::Result<Entry> {
+        self.0
+            .call(
+                CONFIG_GET,
+                ConfigGetParams {
+                    key: key.to_owned(),
+                },
+            )
+            .await
+    }
+
+    async fn set(
+        &self,
+        scope: Option<Scope>,
+        entries: &[(&str, Value)],
+        dry_run: bool,
+    ) -> sapphire_ipc::Result<ConfigWriteResult> {
+        let entries = entries
+            .iter()
+            .map(|(key, value)| ConfigEntry {
+                key: (*key).to_owned(),
+                value: value.clone(),
+            })
+            .collect();
+        self.0
+            .call(
+                CONFIG_SET,
+                ConfigSetParams {
+                    scope,
+                    entries,
+                    dry_run,
+                },
+            )
+            .await
+    }
+
+    async fn unset(
+        &self,
+        scope: Option<Scope>,
+        keys: Vec<String>,
+    ) -> sapphire_ipc::Result<ConfigWriteResult> {
+        self.0
+            .call(
+                CONFIG_UNSET,
+                ConfigUnsetParams {
+                    scope,
+                    keys,
+                    dry_run: false,
+                },
             )
             .await
     }
@@ -242,15 +229,6 @@ fn rpc<T: std::fmt::Debug>(result: sapphire_ipc::Result<T>) -> RpcError {
     }
 }
 
-/// The `config.set` calls the stub saw, as their `dry_run` flags, in order.
-fn bridge_sets(stub: &StubBridge) -> Vec<bool> {
-    stub.calls()
-        .into_iter()
-        .filter(|(method, _)| method == CONFIG_SET)
-        .map(|(_, params)| params["dry_run"].as_bool().unwrap_or(false))
-        .collect()
-}
-
 fn keys(entries: &[Entry]) -> Vec<&str> {
     entries.iter().map(|e| e.key.as_str()).collect()
 }
@@ -258,37 +236,40 @@ fn keys(entries: &[Entry]) -> Vec<&str> {
 static CTX_SCHEMA: AppContext = AppContext::new("cfgschema");
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_schema_merges_both_sides() {
-    let (_stub, bridge) = stub().await;
-    let f = Fixture::start(&CTX_SCHEMA, Some(bridge)).await;
+async fn the_schema_is_the_servers_alone() {
+    let f = Fixture::start(&CTX_SCHEMA).await;
 
-    let schema = f.config.config_schema().await.unwrap().settings;
-    // The endpoint's and the embedder's keys are this server's (#442), each listed once
-    // though the bridge lists one of them too.
-    let node = |key: &str| key.starts_with("net.") || key.starts_with("embed.");
+    let schema = f.config.schema().await.unwrap();
     let mut seen = std::collections::HashSet::new();
-    for def in schema.iter().filter(|d| node(&d.key)) {
+    for def in &schema {
         assert_eq!(def.process, Process::App, "{}", def.key);
         assert!(seen.insert(def.key.as_str()), "{} twice", def.key);
     }
-    assert!(seen.contains("net.discovery") && seen.contains("embed.remote.key"));
-    let shown: Vec<(&str, Process)> = schema
+    // The endpoint's, the embedder's and the window's, which were the bridge's (#442).
+    for key in [
+        "net.discovery",
+        "embed.remote.key",
+        "gui.theme.contrast",
+        "gui.locale",
+    ] {
+        assert!(seen.contains(key), "{key}");
+    }
+    let shown: Vec<&str> = schema
         .iter()
-        .filter(|d| !node(&d.key))
-        .map(|d| (d.key.as_str(), d.process))
+        .map(|d| d.key.as_str())
+        .filter(|k| !["net.", "embed.", "gui."].iter().any(|p| k.starts_with(p)))
         .collect();
     assert_eq!(
         shown,
         vec![
-            ("http.listen", Process::App),
-            ("http.allowed_hosts", Process::App),
-            ("http.mcp.enabled", Process::App),
-            ("http.metrics.enabled", Process::App),
-            ("update.check", Process::App),
-            ("cfgschema.note", Process::App),
-            ("cfgschema.level", Process::App),
-            ("cfgschema.token", Process::App),
-            ("gui.flag", Process::Bridge),
+            "http.listen",
+            "http.allowed_hosts",
+            "http.mcp.enabled",
+            "http.metrics.enabled",
+            "update.check",
+            "cfgschema.note",
+            "cfgschema.level",
+            "cfgschema.token",
         ]
     );
 }
@@ -297,215 +278,113 @@ static CTX_LIST: AppContext = AppContext::new("cfglist");
 
 #[tokio::test(flavor = "multi_thread")]
 async fn list_filters_by_scope() {
-    let (stub, bridge) = stub().await;
-    let f = Fixture::start(&CTX_LIST, Some(bridge)).await;
+    let f = Fixture::start(&CTX_LIST).await;
     let root = f.tmp.path().join("workspace");
     f.select(&root);
     f.config
-        .config_set(
+        .set(
             Some(Scope::Workspace),
-            vec![ConfigEntry {
-                key: f.key("note"),
-                value: Value::String("in the workspace".into()),
-            }],
+            &[(&f.key("note"), Value::String("in the workspace".into()))],
+            false,
         )
         .await
         .unwrap();
     // The selected workspace's file, as the server's own selection file names it.
-    let text = std::fs::read_to_string(root.join(".cfglist").join("config.toml")).unwrap();
+    let text = f.workspace_file(&root);
     assert!(text.contains("in the workspace"), "{text}");
 
-    let all = f.config.config_list(None).await.unwrap().entries;
+    let all = f.config.list(None).await.unwrap();
     let all = keys(&all);
-    assert_eq!(all.first(), Some(&"http.listen"), "own keys first: {all:?}");
-    assert_eq!(all.last(), Some(&"gui.flag"), "{all:?}");
+    assert_eq!(all.first(), Some(&"http.listen"), "{all:?}");
     assert!(all.contains(&"cfglist.note"), "{all:?}");
+    assert!(all.contains(&"gui.locale"), "{all:?}");
 
-    let workgroup = f
-        .config
-        .config_list(Some(Scope::Workgroup))
-        .await
-        .unwrap()
-        .entries;
-    assert_eq!(keys(&workgroup), vec!["gui.flag"], "the bridge's alone");
-
-    let before = stub.calls().len();
-    let workspace = f
-        .config
-        .config_list(Some(Scope::Workspace))
-        .await
-        .unwrap()
-        .entries;
-    assert_eq!(
-        keys(&workspace),
-        vec!["cfglist.note"],
-        "the app server's alone"
-    );
+    let workspace = f.config.list(Some(Scope::Workspace)).await.unwrap();
+    assert_eq!(keys(&workspace), vec!["cfglist.note"]);
     assert_eq!(
         workspace[0].value,
         EntryValue::Value(Value::String("in the workspace".into()))
     );
-    assert_eq!(stub.calls().len(), before, "the bridge was not asked");
+    assert!(f.config.list(Some(Scope::Device)).await.unwrap().is_empty());
 }
 
-static CTX_BAD_BRIDGE: AppContext = AppContext::new("cfgbadbridge");
+static CTX_GUI: AppContext = AppContext::new("cfggui");
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mixed_batch_with_a_bad_bridge_value_writes_nothing() {
-    let (stub, bridge) = stub().await;
-    stub.respond(CONFIG_SET, |_| {
-        Err(RpcError::internal("invalid value for `gui.flag`"))
-    });
-    let f = Fixture::start(&CTX_BAD_BRIDGE, Some(bridge)).await;
+async fn the_look_is_the_workspaces_and_a_device_may_override_it() {
+    let f = Fixture::start(&CTX_GUI).await;
+    let root = f.tmp.path().join("workspace");
+    f.select(&root);
+
+    let contrast = "gui.theme.contrast";
+    f.set(&[(contrast, Value::String("high".into()))])
+        .await
+        .unwrap();
+    assert!(
+        f.workspace_file(&root).contains("contrast = \"high\""),
+        "its home is the workspace: {}",
+        f.workspace_file(&root)
+    );
+    let entry = f.config.get(contrast).await.unwrap();
+    assert_eq!(entry.origin, Origin::Scope(Scope::Workspace));
+
+    f.config
+        .set(
+            Some(Scope::Device),
+            &[(contrast, Value::String("low".into()))],
+            false,
+        )
+        .await
+        .unwrap();
+    let entry = f.config.get(contrast).await.unwrap();
+    assert_eq!(entry.value, EntryValue::Value(Value::String("low".into())));
+    assert_eq!(entry.origin, Origin::Scope(Scope::Device));
+}
+
+static CTX_BAD: AppContext = AppContext::new("cfgbad");
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_with_a_bad_value_writes_nothing() {
+    let f = Fixture::start(&CTX_BAD).await;
 
     let e = rpc(f
         .set(&[
             (&f.key("note"), Value::String("x".into())),
-            ("gui.flag", Value::Bool(false)),
-        ])
-        .await);
-    assert!(e.message.contains("gui.flag"), "{}", e.message);
-    assert_eq!(
-        bridge_sets(&stub),
-        vec![true],
-        "checked only, never written"
-    );
-    assert!(!f.device_file().contains("note"), "{}", f.device_file());
-}
-
-static CTX_BAD_APP: AppContext = AppContext::new("cfgbadapp");
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_mixed_batch_with_a_bad_app_value_never_reaches_the_bridge() {
-    let (stub, bridge) = stub().await;
-    let f = Fixture::start(&CTX_BAD_APP, Some(bridge)).await;
-
-    let e = rpc(f
-        .set(&[
             (&f.key("level"), Value::Int(99)),
-            ("gui.flag", Value::Bool(false)),
         ])
         .await);
-    assert!(e.message.contains("cfgbadapp.level"), "{}", e.message);
-    assert!(bridge_sets(&stub).is_empty(), "{:?}", stub.calls());
-    assert!(!f.device_file().contains("level"), "{}", f.device_file());
+    assert!(e.message.contains("cfgbad.level"), "{}", e.message);
+    assert!(!f.device_file().contains("note"), "{}", f.device_file());
+
+    let e = rpc(f.set(&[("nope.x", Value::Bool(true))]).await);
+    assert!(e.message.contains("nope.x"), "{}", e.message);
 }
 
-static CTX_ORDER: AppContext = AppContext::new("cfgorder");
+static CTX_ROUND: AppContext = AppContext::new("cfground");
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mixed_batch_writes_bridge_then_app() {
-    let (stub, bridge) = stub().await;
-    // The first write fails, after its check passed: the app's part must not be written.
-    let writes = Arc::new(AtomicUsize::new(0));
-    stub.respond(CONFIG_SET, {
-        let writes = Arc::clone(&writes);
-        move |params| {
-            if params["dry_run"].as_bool().unwrap_or(false) {
-                return Ok(json!({"changed": ["gui.flag"], "pending_restart": []}));
-            }
-            if writes.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Err(RpcError::internal("the disk is full"));
-            }
-            Ok(json!({"changed": ["gui.flag"], "pending_restart": ["gui.flag"]}))
-        }
-    });
-    let f = Fixture::start(&CTX_ORDER, Some(bridge)).await;
-    let batch = [
-        (f.key("level"), Value::Int(3)),
-        ("gui.flag".to_owned(), Value::Bool(false)),
-    ];
-    let batch: Vec<(&str, Value)> = batch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-
-    let e = rpc(f.set(&batch).await);
-    assert!(e.message.contains("the disk is full"), "{}", e.message);
-    assert!(!f.device_file().contains("level"), "{}", f.device_file());
-
-    let result = f.set(&batch).await.unwrap();
-    assert_eq!(bridge_sets(&stub), vec![true, false, true, false]);
-    assert!(f.device_file().contains("level = 3"), "{}", f.device_file());
-    let mut changed = result.changed.clone();
-    changed.sort();
-    assert_eq!(changed, vec!["cfgorder.level", "gui.flag"]);
-    let mut pending = result.pending_restart.clone();
-    pending.sort();
-    assert_eq!(pending, vec!["cfgorder.level", "gui.flag"]);
-}
-
-static CTX_ALONE: AppContext = AppContext::new("cfgalone");
-
-#[tokio::test(flavor = "multi_thread")]
-async fn without_a_bridge_app_keys_still_read_and_write() {
-    let f = Fixture::start(&CTX_ALONE, None).await;
-
-    let schema = f.config.config_schema().await.unwrap().settings;
-    assert!(!schema.is_empty(), "the app server's own");
-    assert!(schema.iter().all(|d| d.process == Process::App));
+async fn a_key_is_set_read_and_unset() {
+    let f = Fixture::start(&CTX_ROUND).await;
 
     f.set(&[(&f.key("note"), Value::String("hello".into()))])
         .await
         .unwrap();
-    let entry = f.config.config_get(&f.key("note")).await.unwrap();
+    let entry = f.config.get(&f.key("note")).await.unwrap();
     assert_eq!(
         entry.value,
         EntryValue::Value(Value::String("hello".into()))
     );
-    let listed = f.config.config_list(None).await.unwrap().entries;
-    assert!(keys(&listed).contains(&"cfgalone.note"));
-    assert!(!keys(&listed).contains(&"gui.flag"));
-
-    f.config
-        .config_unset(None, vec![f.key("note")])
-        .await
-        .unwrap();
-    let entry = f.config.config_get(&f.key("note")).await.unwrap();
+    let result = f.config.unset(None, vec![f.key("note")]).await.unwrap();
+    assert_eq!(result.changed, vec!["cfground.note"]);
+    let entry = f.config.get(&f.key("note")).await.unwrap();
     assert_eq!(entry.value, EntryValue::Unset);
-
-    // A key the app server does not know is the bridge's to answer.
-    let e = f.config.config_get("gui.flag").await.unwrap_err();
-    assert!(matches!(e, Error::NotRunning(_)), "{e:?}");
-}
-
-static CTX_ALONE_BATCH: AppContext = AppContext::new("cfgalonebatch");
-
-#[tokio::test(flavor = "multi_thread")]
-async fn without_a_bridge_a_batch_with_a_bridge_key_fails() {
-    let f = Fixture::start(&CTX_ALONE_BATCH, None).await;
-
-    let e = f
-        .set(&[
-            (&f.key("note"), Value::String("x".into())),
-            ("gui.flag", Value::Bool(false)),
-        ])
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::NotRunning(_)), "{e:?}");
-    assert!(!f.device_file().contains("note"), "{}", f.device_file());
-
-    let e = rpc(f.set(&[("nope.x", Value::Bool(true))]).await);
-    assert_eq!(
-        e.message,
-        "unknown setting nope.x (or sapphire-bridge, which may know it, is not running)"
-    );
-}
-
-static CTX_ALONE_GUI: AppContext = AppContext::new("cfgalonegui");
-
-#[tokio::test(flavor = "multi_thread")]
-async fn without_a_bridge_a_gui_key_needs_the_bridge() {
-    let f = Fixture::start(&CTX_ALONE_GUI, None).await;
-    let e = f
-        .set(&[("gui.theme.contrast", Value::String("high".into()))])
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::NotRunning(_)), "{e:?}");
+    assert!(f.config.get("gui.flag").await.is_err(), "nobody's key");
 }
 
 static CTX_LIVE: AppContext = AppContext::new("cfglive");
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_live_write_updates_settings() {
-    let f = Fixture::start(&CTX_LIVE, None).await;
+    let f = Fixture::start(&CTX_LIVE).await;
     let mut changed = f.settings.changed();
 
     let result = f
@@ -531,7 +410,7 @@ async fn a_live_write_updates_settings() {
         None,
         "kept until the restart"
     );
-    let entry = f.config.config_get("cfglive.level").await.unwrap();
+    let entry = f.config.get("cfglive.level").await.unwrap();
     assert_eq!(entry.value, EntryValue::Value(Value::Int(4)));
     assert!(entry.pending_restart);
 }
@@ -540,7 +419,7 @@ static CTX_RACE: AppContext = AppContext::new("cfgrace");
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_writes_both_land() {
-    let f = Fixture::start(&CTX_RACE, None).await;
+    let f = Fixture::start(&CTX_RACE).await;
     let (note, level) = (f.key("note"), f.key("level"));
 
     for round in 0..20 {
@@ -555,90 +434,19 @@ async fn concurrent_writes_both_land() {
     }
 }
 
-static CTX_UNSET: AppContext = AppContext::new("cfgunset");
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_mixed_unset_is_split_by_owner() {
-    let (stub, bridge) = stub().await;
-    stub.respond(CONFIG_UNSET, |params| {
-        Ok(json!({"changed": params["keys"].clone(), "pending_restart": []}))
-    });
-    let f = Fixture::start(&CTX_UNSET, Some(bridge)).await;
-    f.set(&[(&f.key("note"), Value::String("x".into()))])
-        .await
-        .unwrap();
-
-    let result = f
-        .config
-        .config_unset(None, vec![f.key("note"), "gui.flag".to_owned()])
-        .await
-        .unwrap();
-    let mut changed = result.changed.clone();
-    changed.sort();
-    assert_eq!(changed, vec!["cfgunset.note", "gui.flag"]);
-    let unsets: Vec<serde_json::Value> = stub
-        .calls()
-        .into_iter()
-        .filter(|(m, _)| m == CONFIG_UNSET)
-        .map(|(_, p)| p)
-        .collect();
-    assert_eq!(unsets.len(), 2, "checked, then written");
-    for params in &unsets {
-        assert_eq!(
-            params["keys"],
-            json!(["gui.flag"]),
-            "the bridge's part alone"
-        );
-    }
-    assert!(!f.device_file().contains("note"), "{}", f.device_file());
-}
-
 static CTX_FIELDS: AppContext = AppContext::new("cfgfields");
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_key_error_carries_its_field_errors() {
-    let f = Fixture::start(&CTX_FIELDS, None).await;
+    let f = Fixture::start(&CTX_FIELDS).await;
 
     for dry_run in [false, true] {
-        let result = if dry_run {
-            f.config
-                .config_check_set(
-                    None,
-                    vec![ConfigEntry {
-                        key: f.key("level"),
-                        value: Value::Int(99),
-                    }],
-                )
-                .await
-        } else {
-            f.set(&[(&f.key("level"), Value::Int(99))]).await
-        };
-        let fields = ConfigFieldErrors::from_rpc(&rpc(result)).expect("field errors");
+        let result = f
+            .config
+            .set(None, &[(&f.key("level"), Value::Int(99))], dry_run)
+            .await;
+        let fields = ConfigFieldErrors::from_data(rpc(result).data.as_ref()).expect("field errors");
         assert_eq!(fields.fields.len(), 1, "{fields:?}");
         assert_eq!(fields.fields[0].key, f.key("level"));
     }
-}
-
-static CTX_FIELDS_PASS: AppContext = AppContext::new("cfgfieldspass");
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bridge_key_error_passes_its_field_errors_through() {
-    let (stub, bridge) = stub().await;
-    let data = ConfigFieldErrors {
-        fields: vec![ConfigFieldError {
-            key: "gui.flag".into(),
-            message: "expected a bool".into(),
-        }],
-    };
-    let sent = data.to_data();
-    stub.respond(CONFIG_SET, move |_| {
-        Err(RpcError {
-            data: Some(sent.clone()),
-            ..RpcError::internal("invalid value for `gui.flag`")
-        })
-    });
-    let f = Fixture::start(&CTX_FIELDS_PASS, Some(bridge)).await;
-
-    let e = rpc(f.set(&[("gui.flag", Value::Bool(false))]).await);
-    assert_eq!(ConfigFieldErrors::from_rpc(&e), Some(data));
 }

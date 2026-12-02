@@ -11,7 +11,7 @@ use crate::client::ClientConfig;
 static ENTRY: EntryGuard = EntryGuard::new();
 
 /// Run the app, then end the process: the directories under the app's internal storage,
-/// the bridge and the server in-process, and the window.
+/// the app server in-process, and the window.
 ///
 /// Call it from the app's `android_main`. It never returns. The app starts once per
 /// process (see [`EntryGuard`]), so when the window closes the process ends, and an entry
@@ -56,7 +56,7 @@ fn run_once(
         .enable_all()
         .build()
         .map_err(|e| creation(Box::new(e)))?;
-    runtime.block_on(start_services(app.version, server));
+    runtime.block_on(start_services(server));
     let config = ClientConfig::new(app).map_err(|e| creation(Box::new(e)))?;
 
     // corundum-framework-gui installs the panic hook, gives its platform calls the activity, and
@@ -77,7 +77,7 @@ fn run_once(
             create,
         )
     });
-    // The bridge, the server and the clients end with the runtime.
+    // The server and the clients end with the runtime.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     result
 }

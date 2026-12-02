@@ -8,20 +8,8 @@ use sapphire_ipc::Endpoint;
 use crate::client::{AppIdentity, ClientConfig, Endpoints, FrameworkClient, ServiceExes};
 
 /// A client of nothing: its endpoint is in a directory no process listens in, so the
-/// snapshot reads the app server as absent and the bridge as unknown. Keep the runtime for
-/// as long as the client.
+/// snapshot reads the app server as absent. Keep the runtime for as long as the client.
 pub(crate) fn client() -> (FrameworkClient, tokio::runtime::Runtime) {
-    client_with(
-        crate::client::ClientMode::App,
-        crate::client::BridgePages::InApp,
-    )
-}
-
-/// [`client`], in `mode` and showing the bridge's pages as `pages` says.
-pub(crate) fn client_with(
-    mode: crate::client::ClientMode,
-    pages: crate::client::BridgePages,
-) -> (FrameworkClient, tokio::runtime::Runtime) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -35,18 +23,14 @@ pub(crate) fn client_with(
         },
         endpoints: Endpoints {
             app: Endpoint::in_dir("app", dir.clone()),
-            bridge: Endpoint::in_dir("bridge", dir.clone()),
         },
         service_exes: ServiceExes {
-            bridge: dir.join("sapphire-bridge"),
             app: dir.join("app"),
         },
         refresh: Duration::from_secs(60),
         fetch_timeout: Duration::from_secs(1),
         command_timeout: Duration::from_secs(1),
         install_timeout: Duration::from_secs(1),
-        mode,
-        bridge_pages: pages,
     };
     let client = FrameworkClient::spawn(runtime.handle(), config, Arc::new(|| {}));
     (client, runtime)
@@ -124,26 +108,18 @@ pub(crate) fn snapshot_with_sync(
     sync: sapphire_backend::protocol::SyncStatusResult,
 ) -> crate::client::Snapshot {
     use crate::client::{Conn, ServerState, Snapshot};
-    use sapphire_backend::protocol::{CurrentWorkspace, StatusReport};
+    use sapphire_backend::protocol::CurrentWorkspace;
     Snapshot {
         fetched: true,
-        bridge: Conn::Absent,
-        server: Conn::Up(ServerState {
-            info: StatusReport {
-                running: true,
-                version: Some("1".into()),
-                pid: Some(1),
-                managed_by: None,
-                app: vec![],
-            },
-            current: Some(CurrentWorkspace {
+        server: Conn::Up(ServerState::for_tests(
+            Some(CurrentWorkspace {
                 root: "/ws".into(),
                 reachable: true,
                 workspace_id: None,
                 sync,
             }),
-            update: None,
-        }),
+            None,
+        )),
     }
 }
 

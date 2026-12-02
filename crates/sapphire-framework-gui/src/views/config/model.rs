@@ -38,10 +38,15 @@ pub(crate) struct PageSpec {
     pub keys: Vec<String>,
 }
 
-/// Whether `key` is under a top-level name the app server's framework keeps (`http.*`, ...).
+/// The framework's names that came from the bridge (#442): the endpoint's, the embedder's
+/// and the window's.
+const NODE_NAMES: [&str; 3] = ["net", "embed", "gui"];
+
+/// Whether `key` is under a top-level name the app server's framework keeps (`http.*`,
+/// `net.*`, ...).
 fn is_server_key(key: &str) -> bool {
     let top = key.split('.').next().unwrap_or_default();
-    SERVER_NAMES.contains(&top)
+    SERVER_NAMES.contains(&top) || NODE_NAMES.contains(&top)
 }
 
 /// The pages the schema makes, one per distinct section, in schema order. `screens` are the

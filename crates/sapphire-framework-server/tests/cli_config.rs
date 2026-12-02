@@ -3,15 +3,12 @@
 //!
 //! Every command runs `server-test-app` as a process, the way a user runs an app's CLI, so
 //! stdin, stdout, stderr and the exit code are the real ones. The server is that binary too
-//! (`serve`); a bridge, when a test wants one, runs in this process on the same runtime
-//! directory, where the server's standard connector finds it.
+//! (`serve`).
 
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_framework_bridge::{Bridge, BridgeDir, LoopbackNetwork, NetConfig, serve_restarting};
 use sapphire_ipc::Endpoint;
 use tokio::io::AsyncWriteExt;
 
@@ -109,63 +106,7 @@ impl Host {
         }
         child
     }
-
-    /// Start a bridge on this host's runtime directory, where the server looks for one.
-    ///
-    /// Served as the real process serves it, so `bridge.restart` brings a new bridge up on
-    /// the same listeners rather than ending this one. Wake-on-sync is off: the exe a route
-    /// names would be `server-test-app`.
-    async fn bridge(&self) -> tokio::task::JoinHandle<sapphire_framework_bridge::Result<()>> {
-        let dir = BridgeDir::at(self.tmp.path().join("bridge")).unwrap();
-        let control = Endpoint::in_dir("bridge", self.runtime());
-        let data = Endpoint::in_dir("bridge-data", self.runtime());
-        let net = LoopbackNetwork::new();
-        let build = {
-            let control = control.clone();
-            move || {
-                let bridge = Bridge::new(dir.clone(), Arc::new(net.transport(NODE)), "0.0.0").map(
-                    |bridge| {
-                        bridge
-                            .net(NetConfig {
-                                wake_on_sync: false,
-                                discovery: false,
-                                relays: Vec::new(),
-                                use_default_relays: false,
-                            })
-                            .control_endpoint(control.clone())
-                            .data_endpoint(data.clone())
-                    },
-                );
-                std::future::ready(bridge)
-            }
-        };
-        let task = tokio::spawn(serve_restarting(build));
-        let deadline = tokio::time::Instant::now() + DEADLINE;
-        while !sapphire_ipc::probe(&control).await.unwrap_or(false) {
-            assert!(!task.is_finished(), "the bridge stopped");
-            assert!(tokio::time::Instant::now() < deadline, "no bridge");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        task
-    }
-
-    /// `config list`, once the server has reached the bridge: it connects on its own.
-    async fn list_with_bridge(&self) -> Run {
-        let deadline = tokio::time::Instant::now() + DEADLINE;
-        loop {
-            let list = self.cli(&["config", "list"], None).await;
-            assert_ok(&list);
-            if list.out.contains("gui.") {
-                return list;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "{list:?}");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
 }
-
-/// The bridge's node id.
-const NODE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
 fn assert_ok(run: &Run) {
     assert_eq!(run.code, 0, "{run:?}");
@@ -220,7 +161,6 @@ async fn config_set_and_get_through_the_server() {
             .contains("restart required: sapphire-servertest server"),
         "{set:?}"
     );
-    assert!(!set.out.contains("sapphire-bridge"), "{set:?}");
 
     let unset = host
         .cli(&["config", "unset", "sapphire-servertest.greeting"], None)
@@ -231,15 +171,11 @@ async fn config_set_and_get_through_the_server() {
         .await;
     assert_eq!(get.out.trim(), "sapphire-servertest.greeting = <unset>");
 
-    // With no bridge running, a key nobody here knows may be the bridge's.
-    let get = host
-        .cli(&["config", "get", "gui.theme.contrast"], None)
-        .await;
+    // A key nobody knows.
+    let get = host.cli(&["config", "get", "gui.flag"], None).await;
     assert_eq!(get.code, 1, "{get:?}");
     assert!(
-        get.err.contains(
-            "unknown setting gui.theme.contrast (or sapphire-bridge, which may know it, is not running)"
-        ),
+        get.err.contains("unknown setting") && get.err.contains("gui.flag"),
         "{get:?}"
     );
 }
@@ -273,45 +209,43 @@ async fn config_set_prints_each_field_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn config_list_shows_both_sides() {
+async fn config_list_shows_the_window_and_the_endpoints_settings_too() {
     let host = Host::new();
     let _server = host.serve().await;
 
-    // No bridge yet: the server's own keys, and the line that says the rest are missing.
     let list = host.cli(&["config", "list"], None).await;
     assert_ok(&list);
     assert!(list.out.contains("http.mcp.enabled = false"), "{list:?}");
-    assert!(
-        list.out
-            .contains("sapphire-bridge is not running; its settings are not shown"),
-        "{list:?}"
-    );
+    // The bridge's settings moved into the app server (#442).
+    assert!(list.out.contains("net.discovery = "), "{list:?}");
+    assert!(list.out.contains("gui.theme.contrast = medium"), "{list:?}");
+    assert!(!list.out.contains("sapphire-bridge"), "{list:?}");
 
-    let _bridge = host.bridge().await;
-    let list = host.list_with_bridge().await;
-    assert!(list.out.contains("http.mcp.enabled = false"), "{list:?}");
-    assert!(list.out.contains("update.check = true"), "{list:?}");
-    assert!(!list.out.contains("not shown"), "{list:?}");
-
-    // A scope lists what its file sets: the device's, on both sides.
+    // A scope lists what its file sets.
     let set = host
         .cli(&["config", "set", "http.mcp.enabled=true"], None)
         .await;
     assert_ok(&set);
     let list = host.cli(&["config", "list", "--device"], None).await;
     assert_ok(&list);
-    assert!(list.out.contains("http.mcp.enabled = true"), "{list:?}");
-    assert!(!list.out.contains("not shown"), "{list:?}");
+    assert_eq!(
+        list.out.lines().next(),
+        Some("http.mcp.enabled = true"),
+        "{list:?}"
+    );
+    assert!(
+        !list.out.contains("gui."),
+        "only the device's file: {list:?}"
+    );
 
-    // A bridge key goes to the bridge; the server's own pending restart is named.
+    // The look is live: only the endpoint's change waits.
     let set = host
-        .cli(&["config", "set", "gui.theme.contrast=high"], None)
+        .cli(
+            &["config", "set", "gui.theme.contrast=high", "--device"],
+            None,
+        )
         .await;
     assert_ok(&set);
-    assert!(
-        !set.out.contains("restart required: sapphire-bridge"),
-        "{set:?}"
-    );
     assert!(
         set.out
             .contains("restart required: sapphire-servertest server"),
@@ -344,10 +278,6 @@ async fn config_restart_restarts_the_app_server() {
         "{set:?}"
     );
     assert!(!set.out.contains("restart required"), "{set:?}");
-    assert!(
-        !set.out.contains("sapphire-bridge"),
-        "no bridge key was pending: {set:?}"
-    );
 
     // The same process serves again, with nothing left to restart.
     assert!(server.try_wait().unwrap().is_none(), "the server exited");
@@ -386,11 +316,7 @@ async fn offline_set_writes_the_file() {
     let list = host.cli(&["config", "list"], None).await;
     assert_ok(&list);
     assert!(list.out.contains("http.mcp.enabled = true"), "{list:?}");
-    assert!(
-        list.out
-            .contains("sapphire-bridge is not running; its settings are not shown"),
-        "{list:?}"
-    );
+    assert!(!list.out.contains("sapphire-bridge"), "{list:?}");
 
     let unset = host
         .cli(&["config", "unset", "http.mcp.enabled"], None)
@@ -426,20 +352,33 @@ async fn offline_config_migrates_server_toml() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn offline_a_bridge_key_is_refused() {
+async fn offline_an_unknown_key_is_refused() {
     let host = Host::new();
-    let expected = "the sapphire-servertest server is not running; start it, or use sapphire-bridge config for gui.theme.contrast";
 
     for args in [
-        &["config", "set", "gui.theme.contrast=high"][..],
-        &["config", "get", "gui.theme.contrast"][..],
-        &["config", "unset", "gui.theme.contrast"][..],
+        &["config", "set", "gui.flag=true"][..],
+        &["config", "get", "gui.flag"][..],
+        &["config", "unset", "gui.flag"][..],
     ] {
         let run = host.cli(args, None).await;
         assert_eq!(run.code, 1, "{args:?}: {run:?}");
-        assert!(run.err.contains(expected), "{args:?}: {run:?}");
+        assert!(
+            run.err.contains("unknown setting gui.flag"),
+            "{args:?}: {run:?}"
+        );
     }
     assert_eq!(device_file(&host), "", "nothing was written");
+
+    // The window's settings are the app's own now (#442), server or not.
+    let set = host
+        .cli(&["config", "set", "gui.locale=ja", "--device"], None)
+        .await;
+    assert_ok(&set);
+    assert!(
+        device_file(&host).contains("locale = \"ja\""),
+        "{}",
+        device_file(&host)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -563,14 +502,10 @@ async fn a_secret_comes_from_stdin_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_endpoints_settings_are_the_app_servers_and_restart_it_alone() {
+async fn the_endpoints_settings_restart_the_app_server() {
     let host = Host::new();
-    let _bridge = host.bridge().await;
     let mut server = host.serve().await;
-    host.list_with_bridge().await;
 
-    // `net.*` is this server's since its endpoint is (#442): the bridge, which still lists
-    // keys of those names, is neither asked nor restarted.
     let set = host
         .cli(
             &[
@@ -588,34 +523,14 @@ async fn the_endpoints_settings_are_the_app_servers_and_restart_it_alone() {
         set.out.contains("the sapphire-servertest server restarted"),
         "{set:?}"
     );
-    assert!(!set.out.contains("sapphire-bridge restarted"), "{set:?}");
     assert!(!set.out.contains("restart required"), "{set:?}");
 
     assert!(server.try_wait().unwrap().is_none(), "the server exited");
-    let list = host.list_with_bridge().await;
-    assert_eq!(
-        list.out.matches("net.discovery = ").count(),
-        1,
-        "listed once, not once per process: {list:?}"
-    );
+    let list = host.cli(&["config", "list"], None).await;
+    assert_ok(&list);
     assert!(list.out.contains("net.discovery = false"), "{list:?}");
     assert!(list.out.contains("http.mcp.enabled = true"), "{list:?}");
     assert!(!list.out.contains("restart required"), "{list:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn offline_list_says_whether_the_bridge_runs() {
-    let host = Host::new();
-    let _bridge = host.bridge().await;
-
-    let list = host.cli(&["config", "list"], None).await;
-    assert_ok(&list);
-    assert!(
-        list.out
-            .contains("start the sapphire-servertest server to see sapphire-bridge's settings"),
-        "{list:?}"
-    );
-    assert!(!list.out.contains("not running; its settings"), "{list:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -5,10 +5,6 @@
 //! app server → its node → peer node → peer app server → files — which is what
 //! `converge.rs` exercises (#442).
 //!
-//! Each host also runs a bridge of its own, on a network of its own, for what still goes
-//! through one until its pages move into the app server: the
-//! relayed `bridge.*` and `embed.*` methods. Sync never touches it.
-//!
 //! Every piece is in this process rather than spawned: two hosts cannot hold two values of
 //! one process environment.
 //!
@@ -24,12 +20,10 @@ use std::time::{Duration, Instant};
 use grain_id::GrainId;
 use sapphire_backend::protocol as proto;
 use sapphire_backend::protocol::PeersResult;
-use sapphire_bridge_client::BridgeClient;
-use sapphire_framework_bridge::{Bridge, BridgeDir, NetConfig, serve_restarting};
 use sapphire_framework_net::hello::HelloTiming;
 pub use sapphire_framework_net::peer::LoopbackNetwork;
 use sapphire_framework_server::sync::node::devices_dir;
-use sapphire_framework_server::{AppServer, BridgeConnector, Node, Settings, SyncRuntime};
+use sapphire_framework_server::{AppServer, Node, Settings, SyncRuntime};
 use sapphire_ipc::{Client, ClientInfo, Endpoint, connect_or_absent};
 use sapphire_registry::Devices;
 use sapphire_workspace::AppContext;
@@ -68,8 +62,7 @@ pub fn ctx() -> &'static AppContext {
     &CTX
 }
 
-/// One machine: its app server, its sync node, its workspace — and its bridge, for
-/// the relayed pages.
+/// One machine: its app server, its sync node, its workspace.
 pub struct Host {
     /// Kept for the host's whole life: [`Host::restart`] brings the processes back against
     /// these same directories. An `Option` because `restart` moves it into the rebuilt host,
@@ -87,14 +80,9 @@ pub struct Host {
     pub client: Client,
     /// The network this host was built on, so a test can read its frame counters.
     net: LoopbackNetwork,
-    /// This host's connection to its own bridge, for the relay tests.
-    bridge_client: Arc<BridgeClient>,
     /// The sync runtime, held so a stopped host can drop it and release the replica store.
     runtime: Option<Arc<SyncRuntime>>,
     server: Option<tokio::task::JoinHandle<sapphire_framework_server::Result<()>>>,
-    /// The bridge runs on its own runtime, because a bridge is its own process: dropping
-    /// the runtime is the only thing that closes the connections it accepted.
-    bridge: Option<tokio::runtime::Runtime>,
     /// The provider its server embeds with, kept so a restart embeds with it again.
     embed: Option<Arc<dyn sapphire_framework_server::EmbedProvider>>,
     /// Whether the app server runs under `serve_restarting`, so `server.restart` rebuilds
@@ -241,19 +229,14 @@ async fn build(
     }
     devices.set_priority(device_name, priority).unwrap();
 
-    let bridge_dir = BridgeDir::at(tmp.path().join("bridge")).unwrap();
-    let control = Endpoint::in_dir("bridge", runtime_dir.clone());
-    let bridge_runtime = start_bridge(&bridge_dir, &runtime_dir).await;
-
     let endpoint = Endpoint::in_dir(ctx.app_name, runtime_dir.clone());
     // Each host its own selection: the hosts share this process's config directory.
     let selection = tmp.path().join("workspace.toml");
     let (runtime, mut server_task) = if restarting {
         // A runtime and a node of each build's own, as `p2p` makes them: the old ones must
         // be gone for the new ones to open the replica store and take the node id.
-        let (endpoint, control, net, node_id, tmp_path) = (
+        let (endpoint, net, node_id, tmp_path) = (
             endpoint.clone(),
-            control.clone(),
             net.clone(),
             node_id.to_owned(),
             tmp.path().to_owned(),
@@ -263,7 +246,6 @@ async fn build(
             let server = AppServer::new(ctx, VERSION)
                 .endpoint(endpoint.clone())
                 .selection_file(selection.clone())
-                .bridge_connector(BridgeConnector::at(control.clone(), "test", VERSION))
                 .sync(sync_runtime(ctx, node(&net, &node_id, &tmp_path)));
             embedding(server, &provider)
         };
@@ -276,7 +258,6 @@ async fn build(
         let server = AppServer::new(ctx, VERSION)
             .endpoint(endpoint.clone())
             .selection_file(selection)
-            .bridge_connector(BridgeConnector::at(control.clone(), "test", VERSION))
             .sync(Arc::clone(&runtime));
         let server = embedding(server, &embed);
         (
@@ -285,23 +266,6 @@ async fn build(
         )
     };
     wait_until_listening(&endpoint, "the app server", &mut server_task).await;
-
-    // The fixture's own connection to the bridge, for asking it directly.
-    let (control_client, _) = connect_or_absent(
-        &control,
-        "bridge",
-        ClientInfo {
-            api: sapphire_bridge_api::API_VERSION,
-            ..client_info("test")
-        },
-    )
-    .await
-    .unwrap()
-    .expect("the bridge is listening");
-    let bridge_client = Arc::new(BridgeClient::from_client(
-        Arc::new(control_client),
-        runtime_dir.clone(),
-    ));
 
     let (client, _) = connect_or_absent(&endpoint, ctx.app_name, client_info("cli"))
         .await
@@ -325,10 +289,8 @@ async fn build(
         runtime_dir,
         client,
         net: net.clone(),
-        bridge_client,
         runtime,
         server: Some(server_task),
-        bridge: Some(bridge_runtime),
         embed,
         restarting,
     }
@@ -368,11 +330,6 @@ impl Host {
         self.runtime.clone()
     }
 
-    /// This host's connection to its own bridge.
-    pub fn bridge(&self) -> &BridgeClient {
-        &self.bridge_client
-    }
-
     /// The workspace's devices and roles, as this host's node sees them.
     pub async fn peers(&self) -> PeersResult {
         let ws = self.workspace_id().await;
@@ -410,7 +367,7 @@ impl Host {
         }
     }
 
-    /// Stop this host's app server and bridge, leaving every directory as it is.
+    /// Stop this host's app server, leaving every directory as it is.
     ///
     /// The app server is asked to exit rather than aborted: its shutdown path is what stops
     /// the watcher and closes the workspaces, and an aborted server would leave the watcher
@@ -426,12 +383,10 @@ impl Host {
         // Dropping the runtime drops the replica, which drops the replica store: a redb
         // database is locked until then, and the restarted host must be able to open it.
         self.runtime = None;
-        self.stop_bridge().await;
     }
 
     /// Bring this host back, against the same directories, with sync wired but not enabled.
     pub async fn restart(mut self, net: &LoopbackNetwork) -> Host {
-        self.stop_bridge().await;
         let tmp = self
             .tmp
             .take()
@@ -484,26 +439,6 @@ impl Host {
             .expect("the app server is listening again");
         self.client = client;
     }
-
-    /// Stop this host's bridge, as if the daemon had died, and leave the app server running.
-    async fn stop_bridge(&mut self) {
-        if let Some(bridge) = self.bridge.take() {
-            tear_down(bridge);
-        }
-        // The socket file outlives the process that made it. Waiting here is what lets the
-        // restarted bridge reclaim it.
-        wait_until_not_listening(&Endpoint::in_dir("bridge", self.runtime_dir.clone())).await;
-    }
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        // A test ends here, inside an async context, so the teardown goes to a thread of its
-        // own — see [`tear_down`].
-        if let Some(bridge) = self.bridge.take() {
-            std::thread::spawn(move || drop(bridge));
-        }
-    }
 }
 
 /// Make two hosts share one workspace, each in the other's ledger.
@@ -555,68 +490,6 @@ fn client_info(kind: &str) -> ClientInfo {
         api: sapphire_backend::protocol::API_VERSION,
         app_api: None,
         pid: std::process::id(),
-    }
-}
-
-/// Start a host's bridge on a runtime of its own — see [`Host`]'s `bridge` for why — and
-/// wait until it listens. It has no workgroup and a network of its own: it serves
-/// the relayed pages alone.
-async fn start_bridge(
-    bridge_dir: &BridgeDir,
-    runtime_dir: &std::path::Path,
-) -> tokio::runtime::Runtime {
-    let control = Endpoint::in_dir("bridge", runtime_dir.to_path_buf());
-    let data = Endpoint::in_dir("bridge-data", runtime_dir.to_path_buf());
-    let alone = LoopbackNetwork::new();
-    let build = {
-        let bridge_dir = bridge_dir.clone();
-        let control = control.clone();
-        move || {
-            let bridge = Bridge::new(
-                bridge_dir.clone(),
-                Arc::new(alone.transport("bridge")),
-                VERSION,
-            )
-            .map(|bridge| {
-                bridge
-                    .net(NetConfig {
-                        wake_on_sync: false,
-                        discovery: false,
-                        relays: Vec::new(),
-                        use_default_relays: false,
-                    })
-                    .control_endpoint(control.clone())
-                    .data_endpoint(data.clone())
-            });
-            std::future::ready(bridge)
-        }
-    };
-    let bridge_runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime for the bridge");
-    let mut bridge_task = bridge_runtime.spawn(serve_restarting(build));
-    wait_until_listening(&control, "the bridge", &mut bridge_task).await;
-    bridge_runtime
-}
-
-/// Drop a bridge's runtime on a thread of its own: dropping a multi-threaded runtime is
-/// blocking work, which tokio refuses on an async worker.
-fn tear_down(runtime: tokio::runtime::Runtime) {
-    std::thread::spawn(move || drop(runtime))
-        .join()
-        .expect("the bridge's runtime is torn down");
-}
-
-/// Wait until nothing answers on `endpoint` any more, polling rather than sleeping.
-async fn wait_until_not_listening(endpoint: &Endpoint) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while sapphire_ipc::probe(endpoint).await.unwrap_or(false) {
-        assert!(
-            Instant::now() < deadline,
-            "the bridge kept listening after it was stopped"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 

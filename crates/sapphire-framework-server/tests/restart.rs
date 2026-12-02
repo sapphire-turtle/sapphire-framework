@@ -15,9 +15,7 @@ use sapphire_backend::protocol as proto;
 use sapphire_bridge_api::settings::EntryValue;
 use sapphire_bridge_api::{ConfigEntry, Entry};
 use sapphire_bridge_client::BridgeClient;
-use sapphire_framework_server::{
-    AppServer, BridgeConnector, Settings, StatusReport, Value, serve_restarting,
-};
+use sapphire_framework_server::{AppServer, Settings, StatusReport, Value, serve_restarting};
 use sapphire_ipc::{Client, ClientInfo, Endpoint, Error, connect_or_absent};
 use sapphire_workspace::AppContext;
 use serde_json::json;
@@ -35,7 +33,7 @@ fn client_info() -> ClientInfo {
     }
 }
 
-/// A server for one test, with no bridge running.
+/// A server for one test.
 struct Fixture {
     tmp: tempfile::TempDir,
     ctx: &'static AppContext,
@@ -62,7 +60,6 @@ impl Fixture {
                 AppServer::new(ctx, "0.0.0")
                     .endpoint(endpoint.clone())
                     .selection_file(selection.clone())
-                    .bridge_connector(BridgeConnector::new(|| async { Ok(None) }))
             }
         };
         let server = if restarting {

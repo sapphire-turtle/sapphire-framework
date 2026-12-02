@@ -84,30 +84,22 @@ mod tests {
     use super::*;
     use crate::client::{Conn, ServerState, Snapshot};
     use crate::test_support::render;
-    use sapphire_backend::protocol::{CurrentWorkspace, StatusReport, SyncStatusResult};
+    use sapphire_backend::protocol::{CurrentWorkspace, SyncStatusResult};
 
     const APP: &str = "guikeytest";
 
     fn serving(root: Option<&Path>, reachable: bool) -> Snapshot {
         Snapshot {
             fetched: true,
-            server: Conn::Up(ServerState {
-                info: StatusReport {
-                    running: true,
-                    version: Some("1".into()),
-                    pid: Some(1),
-                    managed_by: None,
-                    app: vec![],
-                },
-                current: root.map(|root| CurrentWorkspace {
+            server: Conn::Up(ServerState::for_tests(
+                root.map(|root| CurrentWorkspace {
                     root: root.to_owned(),
                     reachable,
                     workspace_id: None,
                     sync: SyncStatusResult::not_synced(),
                 }),
-                update: None,
-            }),
-            ..Snapshot::default()
+                None,
+            )),
         }
     }
 

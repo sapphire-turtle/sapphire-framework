@@ -37,7 +37,7 @@
 //! | `gui` | [`gui`] | `sapphire-framework-gui` |
 //! | `eframe` | `gui::app`, `gui::eframe` | `sapphire-framework-gui` with its `eframe` feature: a desktop window started the same way for every app |
 //! | `package` | `gui::package` | `sapphire-framework-gui` with its `package` feature: a desktop app as a cargo-packager package — its updater, first run and About rows (implies `eframe`) |
-//! | `mobile` | `gui::mobile` | `sapphire-framework-gui` with its `mobile` feature: a phone app hosting its bridge and server in-process (implies `eframe`, `server`, `bridge`, `ipc`) |
+//! | `mobile` | `gui::mobile` | `sapphire-framework-gui` with its `mobile` feature: a phone app hosting its server in-process (implies `eframe`, `server`, `p2p`, `ipc`) |
 //! | `service` | [`service`] | `sapphire-framework-service` |
 //! | `http` | — | the app server's HTTP listener (`AppServer::http`) |
 //! | `frontmatter` | [`frontmatter`] | `sapphire-framework-frontmatter` |

@@ -5,20 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_backend::protocol as proto;
-use sapphire_bridge_api::settings::Process;
 use sapphire_bridge_api::{
-    ConfigEntry, ConfigFieldErrors, ConfigWriteResult, DevicePrioritySetParams, DeviceRetireParams,
-    InviteParams, JoinParams, Scope, WorkgroupCreateParams,
+    CONFIG_LIST, CONFIG_SCHEMA, CONFIG_SET, CONFIG_UNSET, ConfigEntry, ConfigFieldErrors,
+    ConfigListParams, ConfigListResult, ConfigSchemaResult, ConfigSetParams, ConfigUnsetParams,
+    ConfigWriteResult, Entry, Scope,
 };
-use sapphire_bridge_client::{BridgeClient, ConfigFieldErrorsExt};
 use sapphire_ipc::Client;
 
-use super::conn::{Connections, drops_app, unanswered};
-use super::types::{
-    ClientConfig, ClientMode, Command, CommandError, CommandOutput, ConfigState, ServiceTarget,
-};
+use super::conn::{Connections, drops_connection, unanswered};
+use super::types::{ClientConfig, Command, CommandError, CommandOutput, ConfigState};
 
-/// How long a restart may take, waiting for the process to come back included.
+/// How long a restart may take, waiting for the server to come back included.
 const RESTART_LIMIT: Duration = Duration::from_secs(45);
 
 /// How long a restarted app server has to answer again.
@@ -31,11 +28,11 @@ const APP_RESTART_POLL: Duration = Duration::from_millis(200);
 fn limit(cfg: &ClientConfig, command: &Command) -> Duration {
     match command {
         // An install may wait on an elevation prompt a person has to answer.
-        Command::ServiceInstall(_) => cfg.install_timeout,
-        // A join dials peers, so it may take far longer than any other command.
-        Command::WorkgroupJoin { .. } => cfg.command_timeout * 3,
-        // A restart waits for the process to come back.
-        Command::Restart(_) => RESTART_LIMIT,
+        Command::ServiceInstall => cfg.install_timeout,
+        // A join dials a peer and pairs, so it may take far longer than any other command.
+        Command::WorkspaceJoin { .. } => cfg.command_timeout * 3,
+        // A restart waits for the server to come back.
+        Command::Restart => RESTART_LIMIT,
         _ => cfg.command_timeout,
     }
 }
@@ -46,189 +43,166 @@ pub(crate) async fn execute(
     command: Command,
 ) -> Result<CommandOutput, CommandError> {
     let limit = limit(cfg, &command);
-    let for_bridge = matches!(
-        command,
-        Command::ServiceInstall(ServiceTarget::Bridge)
-            | Command::WorkgroupCreate { .. }
-            | Command::WorkgroupJoin { .. }
-            | Command::DeviceInvite { .. }
-            | Command::DeviceRetire { .. }
-            | Command::DevicePrioritySet { .. }
-            | Command::ConfigLoad
-            | Command::ConfigWrite { .. }
-            | Command::Restart(Process::Bridge)
-    );
-    if cfg.mode == ClientMode::BridgeOnly && !for_bridge {
-        return Err(CommandError::from(
-            "no app server in Sapphire Bridge's window".to_owned(),
-        ));
-    }
+    let app = cfg.app.app_name;
     match command {
-        Command::ServiceInstall(target) => {
-            let name = match target {
-                ServiceTarget::Bridge => "sapphire-bridge service install",
-                ServiceTarget::App => "the app's service install",
-            };
-            tokio::time::timeout(limit, install(cfg, target))
-                .await
-                .unwrap_or_else(|_| Err(unanswered(name, limit)))
-                .map_err(CommandError::from)
-        }
-        Command::Restart(Process::App) => {
-            match tokio::time::timeout(limit, restart_app(cfg, conns)).await {
-                Ok(result) => result,
-                Err(_) => {
-                    conns.drop_app();
-                    Err(unanswered(cfg.app.app_name, limit).into())
-                }
-            }
-        }
-        Command::WorkgroupCreate { .. }
-        | Command::WorkgroupJoin { .. }
-        | Command::DeviceInvite { .. }
-        | Command::DeviceRetire { .. }
-        | Command::DevicePrioritySet { .. }
-        | Command::ConfigLoad
-        | Command::ConfigWrite { .. }
-        | Command::Restart(Process::Bridge) => {
-            match tokio::time::timeout(limit, bridge_command(cfg, conns, command)).await {
-                Ok(Ok(Ok(out))) => Ok(out),
-                // The app server answered, for the bridge: its connection is fine.
-                Ok(Ok(Err(e))) if !drops_app(&e) => Err(bridge_failure(e)),
-                Ok(Ok(Err(e))) => {
-                    conns.drop_app();
-                    Err(bridge_failure(e))
-                }
-                Ok(Err(e)) => {
-                    conns.drop_app();
-                    Err(e.into())
-                }
-                Err(_) => {
-                    conns.drop_app();
-                    Err(unanswered("sapphire-bridge", limit).into())
-                }
-            }
-        }
-        _ => {
-            let result = tokio::time::timeout(limit, app_command(cfg, conns, command))
-                .await
-                .unwrap_or_else(|_| Err(unanswered(cfg.app.app_name, limit).into()));
-            if result.is_err() {
+        Command::ServiceInstall => tokio::time::timeout(limit, install(cfg))
+            .await
+            .unwrap_or_else(|_| Err(unanswered("the app's service install", limit)))
+            .map_err(CommandError::from),
+        Command::Restart => match tokio::time::timeout(limit, restart_app(cfg, conns)).await {
+            Ok(result) => result,
+            Err(_) => {
                 conns.drop_app();
+                Err(unanswered(app, limit).into())
             }
-            result
+        },
+        command => {
+            let result = tokio::time::timeout(limit, async {
+                let Some(c) = conns.app(cfg).await? else {
+                    return Ok(None);
+                };
+                run(&c, command).await.map(Some)
+            })
+            .await;
+            match result {
+                Ok(Ok(Some(out))) => Ok(out),
+                Ok(Ok(None)) => Err(format!("the {app} server is not running").into()),
+                Ok(Err(e)) => {
+                    if drops_connection(&e) {
+                        conns.drop_app();
+                    }
+                    Err(failure(e))
+                }
+                Err(_) => {
+                    conns.drop_app();
+                    Err(unanswered(app, limit).into())
+                }
+            }
         }
     }
 }
 
-/// Run a bridge command through the app server: `Err` when the app server cannot be
-/// reached, and otherwise what the relayed call came to.
-async fn bridge_command(
-    cfg: &ClientConfig,
-    conns: &mut Connections,
-    command: Command,
-) -> Result<sapphire_ipc::Result<CommandOutput>, String> {
-    let app = cfg.app.app_name;
-    let (c, server) = if cfg.mode == ClientMode::BridgeOnly {
-        if !conns.connect_bridge(cfg).await.map_err(|e| e.to_string())? {
-            return Err("no sapphire-bridge is running".to_owned());
-        }
-        let Some(c) = conns.bridge(cfg) else {
-            return Err("no sapphire-bridge is running".to_owned());
-        };
-        (c, None)
-    } else {
-        conns
-            .app(cfg)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("the {app} server is not running"))?;
-        let (Some(c), Some(server)) = (conns.bridge(cfg), conns.app_client()) else {
-            return Err(format!("the {app} server is not running"));
-        };
-        (c, Some(server))
-    };
-    let out = match command {
-        Command::WorkgroupCreate { name, device_name } => c
-            .workgroup_create(WorkgroupCreateParams { name, device_name })
-            .await
-            .map(|_| CommandOutput::Done),
-        Command::WorkgroupJoin {
+/// Carry out one of the server's commands on `c`.
+async fn run(c: &Client, command: Command) -> sapphire_ipc::Result<CommandOutput> {
+    let none = serde_json::json!({});
+    match command {
+        Command::WorkspaceJoin {
             ticket,
+            dir,
             device_name,
-        } => c
-            .join(JoinParams {
-                ticket,
-                device_name,
-            })
-            .await
-            .map(|_| CommandOutput::Done),
-        Command::DeviceInvite { name, ttl_secs } => c
-            .invite(InviteParams {
-                name,
-                ttl: ttl_secs,
-                workgroup: None,
-            })
-            .await
-            .map(|r| CommandOutput::Ticket(r.ticket)),
-        Command::DeviceRetire { selector } => c
-            .device_retire(DeviceRetireParams { selector })
-            .await
-            .map(|_| CommandOutput::Done),
-        Command::DevicePrioritySet { selector, priority } => c
-            .device_priority_set(DevicePrioritySetParams { selector, priority })
-            .await
-            .map(|_| CommandOutput::Done),
-        Command::ConfigLoad => config_load(&c, server.as_deref())
-            .await
-            .map(CommandOutput::Config),
-        Command::ConfigWrite { scope, set, unset } => config_write(&c, scope, set, unset)
-            .await
-            .map(CommandOutput::Written),
-        // Relayed, it answers once the app server is connected to the new bridge.
-        Command::Restart(Process::Bridge) => c.restart().await.map(|_| CommandOutput::Done),
-        _ => unreachable!("execute routes only bridge commands here"),
-    };
-    Ok(out)
+            claim,
+        } => {
+            let _: proto::SyncEnableResult = c
+                .call(
+                    proto::WORKSPACE_JOIN,
+                    proto::WorkspaceJoinParams {
+                        ticket,
+                        dir,
+                        device_name,
+                        claim,
+                    },
+                )
+                .await?;
+        }
+        Command::DeviceInvite { name, ttl_secs } => {
+            let invited: proto::DeviceInviteResult = c
+                .call(
+                    proto::DEVICE_INVITE,
+                    proto::DeviceInviteParams { name, ttl_secs },
+                )
+                .await?;
+            return Ok(CommandOutput::Ticket(invited.ticket));
+        }
+        Command::DeviceRetire { selector } => {
+            let _: proto::DeviceInfo = c
+                .call(proto::DEVICE_RETIRE, proto::DeviceSelector { selector })
+                .await?;
+        }
+        Command::DeviceRestore { selector } => {
+            let _: proto::DeviceInfo = c
+                .call(proto::DEVICE_RESTORE, proto::DeviceSelector { selector })
+                .await?;
+        }
+        Command::DevicePrioritySet { selector, priority } => {
+            let _: proto::DeviceInfo = c
+                .call(
+                    proto::DEVICE_SET,
+                    proto::DeviceSetParams {
+                        selector,
+                        priority: Some(priority),
+                    },
+                )
+                .await?;
+        }
+        Command::WorkspaceInit { dir, sync } => {
+            let _: proto::WorkspaceInitResult = c
+                .call(proto::WORKSPACE_INIT, proto::WorkspaceInitParams { dir })
+                .await?;
+            if sync {
+                let _: proto::SyncEnableResult = c.call(proto::SYNC_ENABLE, &none).await?;
+            }
+        }
+        Command::WorkspaceSelect { dir } => {
+            let _: proto::CurrentWorkspace = c
+                .call(
+                    proto::WORKSPACE_SELECT,
+                    proto::WorkspaceSelectParams { dir },
+                )
+                .await?;
+        }
+        Command::WorkspaceMove { dir } => {
+            let _: proto::CurrentWorkspace = c
+                .call(proto::WORKSPACE_MOVE, proto::WorkspaceMoveParams { dir })
+                .await?;
+        }
+        Command::WorkspaceRemove { delete } => {
+            let _: proto::Ack = c
+                .call(
+                    proto::WORKSPACE_REMOVE,
+                    proto::WorkspaceRemoveParams { delete },
+                )
+                .await?;
+        }
+        Command::SyncEnable => {
+            let _: proto::SyncEnableResult = c.call(proto::SYNC_ENABLE, &none).await?;
+        }
+        Command::SyncDisable => {
+            let _: proto::Ack = c.call(proto::SYNC_DISABLE, &none).await?;
+        }
+        Command::ConfigLoad => return config_load(c).await.map(CommandOutput::Config),
+        Command::ConfigWrite { scope, set, unset } => {
+            return config_write(c, scope, set, unset)
+                .await
+                .map(CommandOutput::Written);
+        }
+        Command::ServiceInstall | Command::Restart => {
+            unreachable!("execute carries these out itself")
+        }
+    }
+    Ok(CommandOutput::Done)
+}
+
+/// The entries `config.list` gives for `scope`.
+async fn config_list(c: &Client, scope: Option<Scope>) -> sapphire_ipc::Result<Vec<Entry>> {
+    let listed: ConfigListResult = c.call(CONFIG_LIST, ConfigListParams { scope }).await?;
+    Ok(listed.entries)
 }
 
 /// The settings: the schema, the effective values, and each scope's file — the workspace's
 /// only when the server has one selected.
-///
-/// The relayed calls go out together: with no bridge running, each may wait a while for
-/// one, and those waits overlap rather than add up.
-async fn config_load(
-    c: &BridgeClient,
-    server: Option<&Client>,
-) -> sapphire_ipc::Result<ConfigState> {
-    // The bridge's own window has no app server, and so no workspace.
-    let has_workspace = match server {
-        Some(server) => {
-            let current: proto::WorkspaceCurrentResult = server
-                .call(proto::WORKSPACE_CURRENT, serde_json::json!({}))
-                .await?;
-            current.workspace.is_some()
-        }
-        None => false,
-    };
-    let list = |scope| async move { c.config_list(scope).await.map(|r| r.entries) };
-    let workspace = async {
-        if has_workspace {
-            list(Some(Scope::Workspace)).await.map(Some)
-        } else {
-            Ok(None)
-        }
-    };
-    let (schema, effective, device, workgroup, workspace) = tokio::try_join!(
-        c.config_schema(),
-        list(None),
-        list(Some(Scope::Device)),
-        list(Some(Scope::Workgroup)),
-        workspace,
-    )?;
-    let mut by_scope = BTreeMap::from([(Scope::Device, device), (Scope::Workgroup, workgroup)]);
-    if let Some(workspace) = workspace {
-        by_scope.insert(Scope::Workspace, workspace);
+async fn config_load(c: &Client) -> sapphire_ipc::Result<ConfigState> {
+    let current: proto::WorkspaceCurrentResult = c
+        .call(proto::WORKSPACE_CURRENT, serde_json::json!({}))
+        .await?;
+    let schema: ConfigSchemaResult = c.call(CONFIG_SCHEMA, serde_json::json!({})).await?;
+    let effective = config_list(c, None).await?;
+    let mut by_scope =
+        BTreeMap::from([(Scope::Device, config_list(c, Some(Scope::Device)).await?)]);
+    if current.workspace.is_some() {
+        by_scope.insert(
+            Scope::Workspace,
+            config_list(c, Some(Scope::Workspace)).await?,
+        );
     }
     Ok(ConfigState {
         schema: schema.settings,
@@ -237,27 +211,62 @@ async fn config_load(
     })
 }
 
+/// `config.set` of `set` to `scope`, checked only with `dry_run`.
+async fn config_set(
+    c: &Client,
+    scope: Scope,
+    entries: Vec<ConfigEntry>,
+    dry_run: bool,
+) -> sapphire_ipc::Result<ConfigWriteResult> {
+    c.call(
+        CONFIG_SET,
+        ConfigSetParams {
+            scope: Some(scope),
+            entries,
+            dry_run,
+        },
+    )
+    .await
+}
+
+/// `config.unset` of `keys` from `scope`, checked only with `dry_run`.
+async fn config_unset(
+    c: &Client,
+    scope: Scope,
+    keys: Vec<String>,
+    dry_run: bool,
+) -> sapphire_ipc::Result<ConfigWriteResult> {
+    c.call(
+        CONFIG_UNSET,
+        ConfigUnsetParams {
+            scope: Some(scope),
+            keys,
+            dry_run,
+        },
+    )
+    .await
+}
+
 /// Write `set` and `unset` to `scope`: both checked first, so a batch the second would
 /// reject writes nothing, then written in that order.
 async fn config_write(
-    c: &BridgeClient,
+    c: &Client,
     scope: Scope,
     set: Vec<ConfigEntry>,
     unset: Vec<String>,
 ) -> sapphire_ipc::Result<ConfigWriteResult> {
-    let scope = Some(scope);
     if !set.is_empty() {
-        c.config_check_set(scope, set.clone()).await?;
+        config_set(c, scope, set.clone(), true).await?;
     }
     if !unset.is_empty() {
-        c.config_check_unset(scope, unset.clone()).await?;
+        config_unset(c, scope, unset.clone(), true).await?;
     }
     let mut written = ConfigWriteResult::default();
     if !set.is_empty() {
-        written = c.config_set(scope, set).await?;
+        written = config_set(c, scope, set, false).await?;
     }
     if !unset.is_empty() {
-        let removed = c.config_unset(scope, unset).await?;
+        let removed = config_unset(c, scope, unset, false).await?;
         for key in removed.changed {
             if !written.changed.contains(&key) {
                 written.changed.push(key);
@@ -276,11 +285,10 @@ async fn restart_app(
     conns: &mut Connections,
 ) -> Result<CommandOutput, CommandError> {
     let app = cfg.app.app_name;
-    let connected = conns.app(cfg).await.map(|c| c.is_some());
-    let client: Arc<Client> = match (connected, conns.app_client()) {
-        (Ok(true), Some(client)) => client,
-        (Ok(_), _) => return Err(format!("the {app} server is not running").into()),
-        (Err(e), _) => {
+    let client: Arc<Client> = match conns.app(cfg).await {
+        Ok(Some(client)) => client,
+        Ok(None) => return Err(format!("the {app} server is not running").into()),
+        Err(e) => {
             conns.drop_app();
             return Err(failure(e));
         }
@@ -289,8 +297,7 @@ async fn restart_app(
         .call(proto::SERVER_RESTART, serde_json::json!({}))
         .await;
     if let Err(e) = asked {
-        // A refusal is an answer: the connection is fine.
-        if !matches!(e, sapphire_ipc::Error::Rpc(_)) {
+        if drops_connection(&e) {
             conns.drop_app();
         }
         return Err(failure(e));
@@ -339,7 +346,7 @@ async fn answers(cfg: &ClientConfig, conns: &mut Connections) -> bool {
 /// names.
 fn failure(e: sapphire_ipc::Error) -> CommandError {
     let fields = match &e {
-        sapphire_ipc::Error::Rpc(rpc) => ConfigFieldErrors::from_rpc(rpc)
+        sapphire_ipc::Error::Rpc(rpc) => ConfigFieldErrors::from_data(rpc.data.as_ref())
             .map(|errors| errors.fields)
             .unwrap_or_default(),
         _ => Vec::new(),
@@ -350,89 +357,10 @@ fn failure(e: sapphire_ipc::Error) -> CommandError {
     }
 }
 
-/// The error for a relayed bridge call that failed.
-fn bridge_failure(e: sapphire_ipc::Error) -> CommandError {
-    match e {
-        // The relay's answer that no bridge runs.
-        sapphire_ipc::Error::NotRunning(_) => "sapphire-bridge is not running".into(),
-        e => failure(e),
-    }
-}
-
-async fn app_command(
-    cfg: &ClientConfig,
-    conns: &mut Connections,
-    command: Command,
-) -> Result<CommandOutput, CommandError> {
-    let app = cfg.app.app_name;
-    let c = conns
-        .app(cfg)
-        .await
-        .map_err(failure)?
-        .ok_or_else(|| format!("the {app} server is not running"))?;
-    let r: sapphire_ipc::Result<()> = async {
-        match command {
-            Command::WorkspaceInit { dir, sync } => {
-                let _: proto::WorkspaceInitResult = c
-                    .call(proto::WORKSPACE_INIT, proto::WorkspaceInitParams { dir })
-                    .await?;
-                if sync {
-                    let _: proto::SyncEnableResult =
-                        c.call(proto::SYNC_ENABLE, serde_json::json!({})).await?;
-                }
-            }
-            Command::WorkspaceSelect { dir } => {
-                let _: proto::CurrentWorkspace = c
-                    .call(
-                        proto::WORKSPACE_SELECT,
-                        proto::WorkspaceSelectParams { dir },
-                    )
-                    .await?;
-            }
-            Command::WorkspaceMove { dir } => {
-                let _: proto::CurrentWorkspace = c
-                    .call(proto::WORKSPACE_MOVE, proto::WorkspaceMoveParams { dir })
-                    .await?;
-            }
-            Command::WorkspaceRemove { delete } => {
-                let _: proto::Ack = c
-                    .call(
-                        proto::WORKSPACE_REMOVE,
-                        proto::WorkspaceRemoveParams { delete },
-                    )
-                    .await?;
-            }
-            Command::SyncEnable => {
-                let _: proto::SyncEnableResult =
-                    c.call(proto::SYNC_ENABLE, serde_json::json!({})).await?;
-            }
-            Command::SyncDisable => {
-                let _: proto::Ack = c.call(proto::SYNC_DISABLE, serde_json::json!({})).await?;
-            }
-            Command::WorkspaceMap { workspace_id, dir } => {
-                // A workgroup's workspace is no longer placed by id: a device joins a
-                // workspace with a ticket from one of its members (#442). The page that
-                // offers this goes with the bridge's pages.
-                let _ = (workspace_id, dir);
-                return Err(sapphire_ipc::Error::Io(std::io::Error::other(
-                    "bring a workspace here with `workspace join <ticket>`: run `device invite` on one of its devices",
-                )));
-            }
-            _ => unreachable!("execute routes only app commands here"),
-        }
-        Ok(())
-    }
-    .await;
-    r.map(|()| CommandOutput::Done).map_err(failure)
-}
-
 /// Run `<exe> service install`. The CLI's own verb registers the CLI binary, which is what
 /// the service manager must start.
-async fn install(cfg: &ClientConfig, target: ServiceTarget) -> Result<CommandOutput, String> {
-    let exe = match target {
-        ServiceTarget::Bridge => &cfg.service_exes.bridge,
-        ServiceTarget::App => &cfg.service_exes.app,
-    };
+async fn install(cfg: &ClientConfig) -> Result<CommandOutput, String> {
+    let exe = &cfg.service_exes.app;
     let manual = format!("{} service install", exe.display());
     if !exe.is_file() {
         return Err(format!("{} was not found; run: {manual}", exe.display()));
@@ -472,75 +400,49 @@ fn install_failure(stderr: &str, stdout: &str, code: Option<i32>, manual: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::conn::tests::{config, holds_app, over_a_refusing_relay};
+    use crate::client::conn::tests::{config, holds_app, over_a_refusing_server};
 
     #[tokio::test]
-    async fn a_bridge_error_in_a_command_keeps_the_app_connection() {
+    async fn a_refused_command_keeps_the_connection() {
         let cfg = config();
-        let mut conns = over_a_refusing_relay().await;
+        let mut conns = over_a_refusing_server(&[proto::DEVICE_INVITE]).await;
 
-        let create = Command::WorkgroupCreate {
-            name: "home".into(),
-            device_name: "laptop".into(),
+        let invite = Command::DeviceInvite {
+            name: "laptop".into(),
+            ttl_secs: None,
         };
-        let result = execute(&cfg, &mut conns, create).await;
+        let result = execute(&cfg, &mut conns, invite).await;
         assert!(
-            matches!(&result, Err(e) if e.message.contains("the bridge said no")),
+            matches!(&result, Err(e) if e.message.contains("the server said no")),
             "{result:?}"
         );
         assert!(
             holds_app(&conns),
-            "the app server answered: its connection is fine"
+            "the server answered: its connection is fine"
         );
     }
 
     #[test]
     fn an_install_gets_its_own_limit_and_a_join_three_times_the_command_limit() {
-        use std::time::Duration;
-        let app = super::super::AppIdentity {
-            app_name: "app",
-            version: "0",
-        };
-        let dir = std::path::PathBuf::from("/run");
         let cfg = ClientConfig {
-            app,
-            endpoints: super::super::Endpoints {
-                app: sapphire_ipc::Endpoint::in_dir("a", dir.clone()),
-                bridge: sapphire_ipc::Endpoint::in_dir("bridge", dir),
-            },
-            service_exes: super::super::ServiceExes {
-                bridge: "/b".into(),
-                app: "/a".into(),
-            },
-            refresh: Duration::from_secs(2),
-            fetch_timeout: Duration::from_secs(5),
             command_timeout: Duration::from_secs(30),
             install_timeout: Duration::from_secs(300),
-            mode: super::super::ClientMode::App,
-            bridge_pages: super::super::BridgePages::InApp,
+            ..config()
         };
         assert_eq!(
-            limit(&cfg, &Command::ServiceInstall(ServiceTarget::App)),
+            limit(&cfg, &Command::ServiceInstall),
             Duration::from_secs(300)
         );
-        assert_eq!(
-            limit(
-                &cfg,
-                &Command::WorkgroupJoin {
-                    ticket: "t".into(),
-                    device_name: None
-                }
-            ),
-            Duration::from_secs(90)
-        );
+        let join = Command::WorkspaceJoin {
+            ticket: "t".into(),
+            dir: "/w".into(),
+            device_name: None,
+            claim: false,
+        };
+        assert_eq!(limit(&cfg, &join), Duration::from_secs(90));
         assert_eq!(limit(&cfg, &Command::SyncEnable), Duration::from_secs(30));
         assert_eq!(limit(&cfg, &Command::ConfigLoad), Duration::from_secs(30));
-        for process in [Process::App, Process::Bridge] {
-            assert_eq!(
-                limit(&cfg, &Command::Restart(process)),
-                Duration::from_secs(45)
-            );
-        }
+        assert_eq!(limit(&cfg, &Command::Restart), Duration::from_secs(45));
     }
 
     #[test]
@@ -555,18 +457,14 @@ mod tests {
             data: Some(fields.to_data()),
             ..sapphire_ipc::RpcError::internal("invalid value for `net.discovery`")
         };
-        let err = bridge_failure(sapphire_ipc::Error::Rpc(rpc));
+        let err = failure(sapphire_ipc::Error::Rpc(rpc));
         assert_eq!(err.fields, fields.fields);
         assert!(err.message.contains("net.discovery"), "{err:?}");
 
-        let plain = bridge_failure(sapphire_ipc::Error::Rpc(sapphire_ipc::RpcError::internal(
+        let plain = failure(sapphire_ipc::Error::Rpc(sapphire_ipc::RpcError::internal(
             "no",
         )));
         assert!(plain.fields.is_empty(), "{plain:?}");
-        assert_eq!(
-            bridge_failure(sapphire_ipc::Error::NotRunning("x".into())),
-            CommandError::from("sapphire-bridge is not running")
-        );
     }
 
     #[test]

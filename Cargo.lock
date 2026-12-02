@@ -1621,6 +1621,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit 0.3.2",
+ "qrcode",
  "raw-window-handle",
  "rfd",
  "semver",
@@ -6750,6 +6751,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quanta"
 version = "0.12.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7638,21 +7645,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sapphire-bridge-desktop"
-version = "0.29.2"
-dependencies = [
- "clap",
- "corundum-framework-build",
- "corundum-framework-package",
- "corundum-framework-platform",
- "sapphire-framework-bridge",
- "sapphire-framework-gui",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "sapphire-bridge-headless"
 version = "0.29.2"
 dependencies = [
@@ -7816,9 +7808,7 @@ dependencies = [
  "grain-id",
  "jiff",
  "sapphire-framework-backend",
- "sapphire-framework-bridge",
  "sapphire-framework-bridge-api",
- "sapphire-framework-bridge-client",
  "sapphire-framework-ipc",
  "sapphire-framework-keys",
  "sapphire-framework-server",
@@ -7956,7 +7946,6 @@ dependencies = [
  "notify",
  "reqwest 0.13.5",
  "sapphire-framework-backend",
- "sapphire-framework-bridge",
  "sapphire-framework-bridge-api",
  "sapphire-framework-bridge-client",
  "sapphire-framework-ipc",

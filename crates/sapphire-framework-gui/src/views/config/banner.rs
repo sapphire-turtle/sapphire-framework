@@ -33,7 +33,7 @@ impl RestartBanner {
         register(ui);
         let mut out = None;
         for (process, keys) in pending {
-            let (line, button) = texts(*process, cx.app_name, keys);
+            let (line, button) = texts(cx.app_name, keys);
             ui.horizontal_wrapped(|ui| {
                 ui.label(line.text(ui.ctx()));
                 if self.busy == Some(*process) {
@@ -64,7 +64,7 @@ impl RestartBanner {
         self.busy = Some(process);
         self.error = None;
         self.failed = None;
-        Command::Restart(process)
+        Command::Restart
     }
 
     /// Take the outcome of the restart this banner sent.
@@ -74,21 +74,16 @@ impl RestartBanner {
     }
 }
 
-/// A process's line and its button's label.
-fn texts(process: Process, app: &str, keys: &[String]) -> (Message, Message) {
+/// The line and its button's label. Every key is the app server's since the bridge's
+/// settings moved into it (#442).
+fn texts(app: &str, keys: &[String]) -> (Message, Message) {
     let keys = keys.join(", ");
-    match process {
-        Process::Bridge => (
-            Message::new("sapphire-restart-bridge-line").arg("keys", keys),
-            Message::new("sapphire-restart-bridge-button"),
-        ),
-        Process::App => (
-            Message::new("sapphire-restart-app-line")
-                .arg("app", app)
-                .arg("keys", keys),
-            Message::new("sapphire-restart-app-button").arg("app", app),
-        ),
-    }
+    (
+        Message::new("sapphire-restart-app-line")
+            .arg("app", app)
+            .arg("keys", keys),
+        Message::new("sapphire-restart-app-button").arg("app", app),
+    )
 }
 
 #[cfg(test)]
@@ -98,25 +93,20 @@ mod tests {
     use crate::client::Snapshot;
 
     #[test]
-    fn the_banner_lists_each_process_with_its_button() {
+    fn the_banner_lists_the_keys_with_the_restart_button() {
         let snapshot = Snapshot::default();
         let cx = ViewCtx {
             snapshot: &snapshot,
             app_name: "notes",
             busy: false,
         };
-        let pending = BTreeMap::from([
-            (
-                Process::App,
-                vec!["notes.a".to_owned(), "notes.b".to_owned()],
-            ),
-            (Process::Bridge, vec!["embed.x".to_owned()]),
-        ]);
+        let pending = BTreeMap::from([(
+            Process::App,
+            vec!["notes.a".to_owned(), "notes.b".to_owned()],
+        )]);
         let mut banner = RestartBanner::default();
         let drawn = drawn_text(|ui| assert!(banner.ui(ui, &cx, &pending).is_none()));
         for text in [
-            "sapphire-bridge needs a restart to apply: embed.x",
-            "Restart bridge",
             "the notes server needs a restart to apply: notes.a, notes.b",
             "Restart notes server",
         ] {
@@ -132,7 +122,7 @@ mod tests {
 
         assert!(matches!(
             banner.restart_command(Process::App),
-            Command::Restart(Process::App)
+            Command::Restart
         ));
         assert_eq!(banner.busy, Some(Process::App));
         banner.on_outcome(&Err("the notes server did not come back within 30 s".into()));
@@ -142,24 +132,9 @@ mod tests {
         });
         let app_line = drawn.find("the notes server needs").unwrap();
         let error = drawn.find("did not come back within 30 s").unwrap();
-        let bridge_line = drawn.find("sapphire-bridge needs").unwrap();
-        assert!(
-            bridge_line < app_line && app_line < error,
-            "the error is under its own line: {drawn}"
-        );
+        assert!(app_line < error, "the error is under its line: {drawn}");
         assert_eq!(banner.failed, Some(Process::App));
-        // Under the bridge's line when the bridge failed.
-        banner.restart_command(Process::Bridge);
-        banner.on_outcome(&Err("bridge failed".into()));
-        let drawn = drawn_text(|ui| {
-            banner.ui(ui, &cx, &pending);
-        });
-        let error = drawn.find("bridge failed").unwrap();
-        assert!(
-            error < drawn.find("the notes server needs").unwrap(),
-            "{drawn}"
-        );
-        banner.restart_command(Process::Bridge);
+        banner.restart_command(Process::App);
         banner.on_outcome(&Ok(CommandOutput::Done));
         assert_eq!((banner.busy, banner.error.as_deref()), (None, None));
     }

@@ -128,7 +128,6 @@ Cargo workspace（モノレポ）。削除済みの crate も削除線で残す 
 | `sapphire-framework-bridge` | ホスト常駐デーモン本体（デバイス同一性・workgroup 認可・交換台。ピア層は `sapphire-framework-net` を使う）。埋め込みは `EmbedProvider` フック越しに受け取り、この crate 自体は埋め込みコンポーネントに依存しない |
 | `sapphire-framework-embed` | アプリサーバの埋め込みの実装（ローカル Qwen3-VL-Embedding-2B を candle で — テキストと画像、重みは読み込み時に量子化 — または OpenAI 互換 REST）。feature `factory` がサーバのフック（`AppServer::embed_factory`）の実装。ファサード feature は `embed`（既定ではなく `native` にも入らない — candle が重いため。検索に使うアプリが選ぶ） |
 | `bridge/headless`（`sapphire-bridge-headless`、コマンド `sapphire-bridge`） | 上記のバイナリと CLI（`serve` / `status` / `log` / `service` / `workspace` / `workgroup` / `device` / `embedding`）。サーバー向けで、ウィンドウを持たない |
-| `bridge/desktop`（`sapphire-bridge-desktop`、crates.io には出さない） | 引数なしで Sapphire Bridge のウィンドウを開く（`--page <status\|workgroup\|devices\|embedding\|appearance\|logs\|about>`）。サブコマンドを付けると `sapphire-bridge` と同じコードを動かす（サービスは `sapphire-bridge-desktop serve` を登録できる）。feature `package` で cargo-packager のパッケージ「Sapphire Bridge」になる（#403。Windows のインストール先は `%LOCALAPPDATA%\Sapphire Bridge` で、データディレクトリ `sapphire-bridge` とは別。`release-bridge.yml` が sapphire-turtle/.github の `release-packager.yml` でリリースごとに各 OS のインストーラと更新フィード `sapphire-bridge-latest.json` を作り、org の minisign 鍵で署名する）: `PATH` に `sapphire-bridge` を置き（Windows は GUI サブシステムの本体とコンソール用シム `sapphire-bridge-console`）、初回起動でサービス登録を尋ね（corundum の `first_run` / `ServicePage`）、本リポジトリの最新リリースから自己更新する（`corundum-framework-package::Updater`、About の `UpdatesPanel`、`update` サブコマンド） |
 | `sapphire-framework-registry` | デバイス台帳（`<dir>/<grain-id>.toml` を 1 デバイス 1 ファイル。`node_id` を保持。users は撤去） |
 | `sapphire-framework-keys` | `protect` / `AuthConfig` / `Verifier`、ワークスペースの API キーの置き場所（`store_dir` / `open_store`）、キーのプロファイルとその `Access`（`KeyProfiles`、`read_only_by_method`）。キーの保存と照合は corundum-framework-keys（#364） |
 | `sapphire-framework-service` | 非推奨（#381）。OS のサービスマネージャへの登録は corundum-framework-service（`sapphire_framework::service`）に移った。1 リリースだけ再エクスポートする。macOS の LaunchAgent のラベルは `org.sapphire-turtle.<app>` で、旧ラベル `net.fireturtle.sapphire.<app>`（`ServiceSpec.legacy_labels` で渡す）と `net.sapphire-turtle.<app>`（corundum が自分で扱う）のエージェントは、登録・解除・状態の確認のときに移される（#385） |
@@ -166,40 +165,35 @@ alone:
 
 ## GUI 部品（`sapphire-framework-gui`）
 
-デスクトップの同期 GUI が共有する部品。2 層に分かれる。GUI は**サーバも bridge も自プロセス内で
-起動しない** — 不在はエラーではなく「表示される状態」。
+デスクトップの同期 GUI が共有する部品。2 層に分かれる。GUI は**サーバを自プロセス内で起動しない**
+（電話を除く）— 不在はエラーではなく「表示される状態」。
 
-- **データ層（egui 非依存）**: `client::FrameworkClient` が app server に 1 本だけ接続し、bridge の分もその
-  接続越しに（サーバの中継経由で）問い合わせ、
-  1 回の更新で現況のスナップショット（サーバ・bridge・workgroup・デバイス・ワークスペース）を作る。
-  サーバが居ないと bridge の状態は分からない（「{app} サーバが動いていない」というエラー状態）。
-  コマンド（workgroup 作成・invite・参加・デバイス退避・ワークスペースの有効化/無効化/忘却）も
-  同じクライアントが発行する。更新は 5 秒、コマンドは 30 秒（参加のみ 90 秒）で打ち切る
-  （`ClientConfig::{fetch_timeout, command_timeout}` で変更可）— 相手が応答しなくても UI は固まらない。
-  設定（#314）は bridge が公開する `config.schema` / `config.list` / `config.set`（app server が中継）を
+- **データ層（egui 非依存）**: `client::FrameworkClient` が app server に 1 本だけ接続し（#442 の手順 4
+  からは bridge に問い合わせない）、1 回の更新で現況のスナップショット（`server.info`・現在の
+  ワークスペース・`server.update`・台帳 `device.list`・`sync.peers`・`embed.info`・ウィンドウの設定
+  `gui.*`）を作る。コマンド（ワークスペースの作成・選択・移動・削除・同期の有効化と無効化・チケットでの
+  参加・招待・デバイスの廃止と復帰・優先度）も同じクライアントが発行する。更新は 5 秒、コマンドは 30 秒
+  （参加のみ 90 秒）で打ち切る（`ClientConfig::{fetch_timeout, command_timeout}` で変更可）— 相手が
+  応答しなくても UI は固まらない。
+  設定（#314）はアプリサーバの `config.schema` / `config.list` / `config.set` を
   `Command::{ConfigLoad, ConfigWrite, Restart}` で呼び、`ConfigState` に読み込む。キーを知らずに
   スキーマから組み立てるので、キーを足してもコードは要らない。書き込みの拒否は
   `RpcError.data` の `ConfigFieldErrors` を `CommandError.fields` として保つ。
   `views::*` はスナップショットから表示用の行・文言を作る**純関数**で、egui なしでテストできる。
-- **表示層**: `Settings` が上記を egui で描く（アプリが追加するセクション、Sync、About）。Sync の中身は
-  `BridgePages` で変わる（#363）:
-  - デスクトップ（`app::run` の既定 `Linked`）: ワークスペース / API キー / Sapphire Bridge。Sapphire
-    Bridge は要約（workgroup 名、接続中のデバイス数、bridge の状態）と、bridge のウィンドウを該当ページで
-    開くボタン（`sapphire-bridge-desktop --page …`）だけを持つ
-  - 電話（`InApp`）: bridge がアプリのプロセス内にあるので、デバイス / workgroup / 埋め込みのページをアプリに
-    置く
-  - `Settings::for_bridge` は bridge のウィンドウ自身。`ClientMode::BridgeOnly` のクライアントで bridge に
-    直接つなぎ、状態 / workgroup / デバイス / 埋め込み / 外観 / ログ / About を出す（`app::run_bridge`）
+- **表示層**: `Settings` が上記を egui で描く（アプリが追加するセクション、一般（外観）、同期、設定、
+  About）。同期はどのアプリでもどのプラットフォームでも ワークスペース（チケットでの参加を含む）/
+  デバイス（台帳、招待のチケットと QR コード、廃止・復帰・優先度）/ ネットワーク（`Network` section の
+  ページ）/ API キー / 埋め込み（`embed.info` の状態と `Embedding` section のページ）。外観は
+  `gui.*` をワークスペースとデバイスのタブで編集する（ワークスペースが無ければデバイスだけ）。
 
   幅が広いときは一覧＋ページ、狭いときは
   一覧 → ページの遷移。`Shell` は全アプリ共通の画面の枠で、アプリ固有の画面を左のナビゲーション
   レール（狭いときは下のバー）に並べ、その下端に Settings とサービス状態のドットを置く。状態は
-  `Health` で、問題があるときだけ全画面共通のバナーを出す。同期していないワークスペースでは bridge が
-  無くても問題としない（`bridge_needed`）。アイコンは Lucide（`icons`、各アプリと同じ）。
-  設定ページ（`views/config/`）は section ごとに 1 ページ、スコープ（device / workgroup / workspace）ごとに
+  `Health` で、問題があるときだけ全画面共通のバナーを出す。アイコンは Lucide（`icons`、各アプリと同じ）。
+  設定ページ（`views/config/`）は section ごとに 1 ページ、スコープ（device / workspace）ごとに
   タブを持ち、kind ごとのウィジェット（secret は保存値を出さないパスワード欄）で描く。編集はタブごとの
   下書きで、Apply が 1 バッチとして書き込み、拒否は該当フィールドの下に出る。再起動待ちの設定は
-  バナーに並び、bridge と app server それぞれに Restart ボタンがある。埋め込み画面は状態表示のみで、
+  バナーに並び、app server の Restart ボタンがある。埋め込み画面は状態表示のみで、
   編集は同じ section 経由。
   旧名 `SyncPanel` は `Settings` の deprecated な別名。
   invite チケットは画面にのみ出し、`tracing` には渡さない。`pub use egui` で利用側は egui の版を
@@ -253,7 +247,7 @@ redb のキャッシュは排他ロックで 1 プロセスしか開けない。
 | アプリのエンドポイント（`<data dir>/node.key`）・招待・ペアリング・Hello | 同じ（#442） |
 | デバイス台帳（`{root}/.{app}/devices/`、ワークスペースと同期） | 同じ（#442） |
 | 埋め込みモデル | 同じ（#442） |
-| 中継される bridge 系ページ・外観（`gui.*`）の設定 | bridge（#442 の手順 4 まで） |
+| ウィンドウの外観（`gui.*`）の設定 | 同じ（#442。ワークスペースのもので、デバイスが上書きできる） |
 
 つまり各アプリの **サーバ** がワークスペースを所有する。CLI・stdio MCP・desktop は
 `sapphire-framework-ipc` 経由でサーバに接続する（UDS / named pipe / プロセス内キャリア上の
@@ -269,27 +263,17 @@ CLI は全アプリ共通のフラット語彙 `serve` / `status` / `service` / 
 `invite` だけはエンドポイントが要るのでサーバが必要）。
 
 モバイル（ファサード feature `mobile`、`gui::mobile`）ではサービスマネージャも共有ディレクトリも
-無いので、アプリが **bridge とサーバを自プロセス内でホスト**し、GUI と同居させる。IPC は
+無いので、アプリが **サーバを自プロセス内でホスト**し、GUI と同居させる（#442 から bridge は無い）。IPC は
 `sapphire_ipc::set_carrier(Carrier::InProcess)` でプロセス内キャリアに切り替える — エンドポイント
 （`dir` + `name`）をプロセス内テーブルのキーとし、接続ごとに `tokio::io::duplex` を渡す。UDS の
 パス長制限（iOS のコンテナパスは UUID を含み `sun_path` を超える）を避けつつ、フレーミング・
 ハンドシェイク・データプレーンの生バイト列はソケット時と同じコードを通る。ディレクトリは
-`dirs` が解決できないため、`SAPPHIRE_RUNTIME_DIR` / `SAPPHIRE_BRIDGE_DIR` /
+`dirs` が解決できないため、`SAPPHIRE_RUNTIME_DIR` /
 `SAPPHIRE_<APP>_{DATA,CACHE,CONFIG}_DIR` をアプリの private storage 配下に向ける
 （設計: `docs/superpowers/specs/2026-10-16-mobile-android-design.md`）。
-クライアントが話す相手は自分のアプリサーバだけである。`workspace` / `config` はサーバに接続し
-（`connect_app`）、bridge の
-クライアント向けメソッド（`bridge.status` / `peers` / `workspaces`・workgroup 系・`embed.*` の設定・
-`bridge.restart` — `sapphire-framework-bridge-api` の `RELAYED`）は
-サーバが同じ名前のまま中継する（#314）。中継は params と結果・エラーを書き換えず、bridge への接続は
-同期ランタイムのものを使い、無ければ最初の中継時に自前で張る（落ちたら次の呼び出しで張り直す）。
-bridge が居ないか中継中に切れれば `BRIDGE_NOT_RUNNING`（-32001）で答え、
-`BridgeClient::relayed` がそれを従来の `NotRunning` に戻す。中継した params と結果はログに出さない
-（API キーやトークンを運ぶ）。`bridge.restart` は新しい bridge に繋がるまで（最長 30 秒）答えを
-待たせる。中継しないのは `bridge.register` / `unregister` / `incoming`・`embed.info` / `embed` /
-`embed.embed_images`（`NOT_RELAYED`）。例外は `sapphire-bridge` 自身の
-CLI で、通る先のアプリサーバが無いので bridge に直接つなぐ。サーバが無いとアプリの bridge 系コマンドは
-`no {app} server is running` で失敗する。`status` の報告書は CLI と IPC `server.info` が同じ
+クライアントが話す相手は自分のアプリサーバだけである。`workspace` / `config` / `device` はサーバに
+接続し（`connect_app`）、bridge へは何も中継しない（#314 の中継は #442 の手順 4 で撤去した）。
+`status` の報告書は CLI と IPC `server.info` が同じ
 `StatusReport` 型を共有する（`sapphire-framework-server-api` にあり、`backend::protocol` として
 re-export）。
 
@@ -300,12 +284,11 @@ re-export）。
 `server.toml.v1` として残す）、workspace は `{root}/.{app}/config.toml`（workspace と同期する）、
 秘密は `<config dir>/secrets/<key>`（0600・同期しない）。アプリは `serve_restarting(ctx, owner, build)`
 で起動し、`build` が受け取る `Settings` ハンドルで値を読み（`get` / `get_as`）、`Live` キーの変更は
-`changed()` で知る。`config.*` 5 メソッドは中継せずアプリサーバが自分で答え、自分のキーと bridge の
-キーを合わせて返す。混在バッチは `dry_run` で両側を検査してから、bridge、アプリサーバの順に書く
-（`SettingDef::process` が再起動すべきプロセスを示す）。`server.restart` はアプリサーバを同じ
+`changed()` で知る。`config.*` 5 メソッドはアプリサーバが自分で答える（#442 からキーの持ち主は
+アプリサーバだけ。`dry_run` はバッチを検査するだけで書かない）。`server.restart` はアプリサーバを同じ
 IPC リスナー・pid・インスタンスロックのままその場で作り直す（`AppServer::run()` で起動したものは
 自分では再起動できない）。`<app> config` はサーバが居なければフレームワークとアプリのキーに限り
-ファイルを直接読み書きし、bridge のキーはエラーになる。`update` / `service` / `mcp` は設定が
+ファイルを直接読み書きする。`update` / `service` / `mcp` は設定が
 読めなくても警告して既定値で動く（設計: `docs/superpowers/specs/2026-10-22-app-settings-design.md`）。
 
 **API のバージョン**: 公開 API（クライアントとサーバが合意すべきもの）は wire 型だけの crate に
@@ -380,14 +363,14 @@ bridge からの移行は `device import-workgroup` を 1 台で一度だけ（�
   `HF_HOME/hub`、`~/.cache/huggingface/hub`）でアプリ間で共有する。スマホではアプリ自身のキャッシュ。
 - **メモリ** — モデルはアプリごとに最初の要求で読み込み、10 分間要求が無ければ捨てる。
 
-`net.*` と `embed.*` はアプリサーバの設定で、`config.*` は bridge の同名キーを見せない。`gui.*` は
-手順 4 まで bridge のもの。
+`net.*`・`embed.*`・`gui.*` はアプリサーバの設定で（#442）、bridge の同名の設定は引き継がない。
 
-### bridge はホスト常駐の交換台（`bridge/headless`、`bridge/desktop`）
+### bridge はホスト常駐の交換台（`bridge/headless`）
 
 > **#442 で縮小中。** アプリの同期（下の 1・2・3・5）はもうアプリサーバ自身が行う（前節）。
-> 埋め込み（4）もアプリサーバに移り（前節）、bridge のバイナリはもう埋め込まない。bridge に残るのは
-> 中継ページと `gui.*` の設定で、手順 4 で移ったあと bridge は消える。
+> 埋め込み（4）もアプリサーバに移り（前節）、bridge のバイナリはもう埋め込まない。GUI も設定も
+> アプリサーバだけを相手にし（手順 4）、bridge のウィンドウ（`bridge/desktop`）は消えた。bridge 自身は
+> アプリが移り終わる手順 6 で消える。
 > 以下は bridge 自身（とその workgroup）の記述として残す。
 
 1 ユーザー 1 プロセスの独立バイナリ。`<データルート>/sapphire-bridge/`（`SAPPHIRE_BRIDGE_DIR`）に

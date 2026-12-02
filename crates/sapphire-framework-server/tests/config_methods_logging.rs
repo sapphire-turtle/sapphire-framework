@@ -10,7 +10,7 @@ use std::time::Duration;
 use sapphire_bridge_api::ConfigEntry;
 use sapphire_bridge_client::BridgeClient;
 use sapphire_framework_server::{
-    AppServer, AppSettings, Apply, BridgeConnector, Kind, Process, Scope, SettingDef, Value,
+    AppServer, AppSettings, Apply, Kind, Process, Scope, SettingDef, Value,
 };
 use sapphire_ipc::{ClientInfo, Endpoint, connect_or_absent};
 use sapphire_workspace::AppContext;
@@ -80,7 +80,6 @@ async fn setting_values_are_never_logged() {
     let server = tokio::spawn(
         AppServer::new(&CTX, "0.0.0")
             .endpoint(endpoint.clone())
-            .bridge_connector(BridgeConnector::new(|| async { Ok(None) }))
             .app_settings(Arc::new(TestApp))
             .unwrap()
             .run(),

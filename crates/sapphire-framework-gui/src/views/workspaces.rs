@@ -5,7 +5,7 @@ use crate::theme::{Swatch, Tone};
 use crate::client::{Command, CommandError, CommandOutput};
 
 use super::model::{
-    Badge, badge, bring_target, display_name, display_path, move_target, new_target_ok, others,
+    Badge, badge, display_name, display_path, move_target, new_target_ok, valid_name,
 };
 use super::{ViewCtx, backend_error, error_line, register, type_to_confirm, unavailable};
 use crate::i18n::Message;
@@ -24,8 +24,123 @@ struct RemoveConfirm {
     sent: bool,
 }
 
+/// Join a workspace with a ticket from one of its devices (`device invite` there): the
+/// ticket, the name this device was invited as, whether it takes over that name's old
+/// record, and — without a folder dialog — the name of its folder in the app's storage.
+///
+/// The name starts empty on purpose: the inviting device fixed it when it issued the ticket,
+/// and the server refuses any other. The invite dialog shows the inviter which name to pass
+/// on.
+#[derive(Default)]
+pub struct JoinDialog {
+    ticket: String,
+    device_name: String,
+    /// Take over the existing record of that name, keeping its device id: a device that was
+    /// a member before, re-pairing.
+    claim: bool,
+    /// The folder's name in the app's storage, where there is no folder dialog.
+    folder: String,
+    error: Option<Message>,
+}
+
+impl JoinDialog {
+    /// Reset the form.
+    pub fn open(&mut self) {
+        *self = JoinDialog::default();
+    }
+
+    /// The join to send for a workspace placed at `dir`, once the ticket and the name are
+    /// filled in.
+    fn submission(&self, dir: std::path::PathBuf) -> Option<Command> {
+        Some(Command::WorkspaceJoin {
+            ticket: valid_name(&self.ticket)?,
+            dir,
+            device_name: Some(valid_name(&self.device_name)?),
+            claim: self.claim,
+        })
+    }
+
+    /// Render the form inline. Returns [`Command::WorkspaceJoin`] on submit.
+    pub fn ui(&mut self, ui: &mut egui::Ui, cx: &ViewCtx) -> Option<Command> {
+        register(ui);
+        let mut out = None;
+        ui.horizontal(|ui| {
+            ui.label(tr!(ui, "sapphire-join-ticket"));
+            // Where egui has no clipboard of its own (Android), a ticket is pasted from here.
+            if platform::needs_paste_button()
+                && ui.small_button(tr!(ui, "sapphire-join-paste")).clicked()
+                && let Some(text) = platform::clipboard_text()
+            {
+                self.ticket = text;
+            }
+        });
+        ui.add(
+            egui::TextEdit::multiline(&mut self.ticket)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        ui.label(tr!(ui, "sapphire-join-invited-name"));
+        ui.text_edit_singleline(&mut self.device_name);
+        ui.checkbox(&mut self.claim, tr!(ui, "sapphire-join-claim"));
+        let storage = platform::app_storage().filter(|_| !platform::folder_picker_available());
+        if storage.is_some() {
+            ui.label(tr!(ui, "sapphire-join-folder"));
+            ui.text_edit_singleline(&mut self.folder);
+        }
+        let ready = valid_name(&self.ticket).is_some()
+            && valid_name(&self.device_name).is_some()
+            && (storage.is_none() || platform::valid_workspace_name(self.folder.trim()));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !cx.busy && ready,
+                    egui::Button::new(tr!(ui, "sapphire-join-button")),
+                )
+                .clicked()
+            {
+                let dir = match storage {
+                    Some(storage) => {
+                        let name = self.folder.trim();
+                        let dir = storage.join(name);
+                        if dir.exists() {
+                            self.error =
+                                Some(Message::new("sapphire-workspaces-exists").arg("name", name));
+                            None
+                        } else {
+                            Some(dir)
+                        }
+                    }
+                    None => platform::pick_folder(&tr!(ui, "sapphire-join-folder-title")).and_then(
+                        |dir| match new_target_ok(&dir, cx.app_name) {
+                            Ok(()) => Some(dir),
+                            Err(e) => {
+                                self.error = Some(e);
+                                None
+                            }
+                        },
+                    ),
+                };
+                out = dir.and_then(|dir| self.submission(dir));
+            }
+            if cx.busy {
+                ui.spinner();
+            }
+        });
+        error_line(ui, &mut self.error);
+        out
+    }
+
+    /// Clear on success, show the error otherwise.
+    pub fn on_outcome(&mut self, result: &Result<CommandOutput, CommandError>) {
+        match result {
+            Ok(_) => *self = JoinDialog::default(),
+            Err(e) => self.error = Some(backend_error(&e.message)),
+        }
+    }
+}
+
 /// The workspace screen: the one workspace the server serves (#215), the ways to switch
-/// it — open another folder, create one, or bring one from the workgroup — and to move or
+/// it — open another folder, create one, or join one another device syncs — and to move or
 /// remove it.
 #[derive(Default)]
 pub struct WorkspacePicker {
@@ -33,6 +148,9 @@ pub struct WorkspacePicker {
     error: Option<Message>,
     /// The name typed for a new workspace, where there is no folder dialog.
     new_name: String,
+    join: JoinDialog,
+    /// A join was sent from the form and has not come back yet.
+    joining: bool,
 }
 
 impl WorkspacePicker {
@@ -195,39 +313,11 @@ impl WorkspacePicker {
         }
 
         ui.add_space(12.0);
-        ui.strong(tr!(ui, "sapphire-workspaces-from-workgroup"));
-        match cx.snapshot.bridge.up() {
-            None => {
-                ui.small(tr!(ui, "sapphire-unavailable-bridge"));
-            }
-            Some(bridge) => {
-                let elsewhere = others(&bridge.ledger, server.current.as_ref(), cx.app_name);
-                if elsewhere.is_empty() {
-                    ui.small(tr!(ui, "sapphire-workspaces-no-others"));
-                }
-                for w in elsewhere {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(&w.name);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add_enabled(
-                                        !cx.busy,
-                                        egui::Button::new(tr!(ui, "sapphire-workspaces-bring")),
-                                    )
-                                    .clicked()
-                                    && let Some(dir) = bring_into(ui, &w.name)
-                                {
-                                    out = Some(Command::WorkspaceMap {
-                                        workspace_id: w.workspace_id,
-                                        dir: bring_target(&dir, &w.name, cx.app_name),
-                                    });
-                                }
-                            });
-                        });
-                    });
-                }
-            }
+        ui.strong(tr!(ui, "sapphire-workspaces-join"));
+        ui.small(tr!(ui, "sapphire-workspaces-join-hint"));
+        if let Some(c) = self.join.ui(ui, cx) {
+            self.joining = true;
+            out = Some(c);
         }
         if let Some(c) = self.confirm_ui(ui, cx) {
             out = Some(c);
@@ -332,9 +422,13 @@ impl WorkspacePicker {
         out
     }
 
-    /// Route the result: a remove's back to its dialog, which closes on success; any other
-    /// failure to the error line.
+    /// Route the result: a join's back to its form, a remove's back to its dialog, which
+    /// closes on success; any other failure to the error line.
     pub fn on_outcome(&mut self, result: &Result<CommandOutput, CommandError>) {
+        if std::mem::take(&mut self.joining) {
+            self.join.on_outcome(result);
+            return;
+        }
         match (result, self.confirm.as_mut()) {
             (Ok(_), Some(c)) if c.sent => self.confirm = None,
             (Err(e), Some(c)) if c.sent => {
@@ -379,16 +473,6 @@ fn default_workspace_command(dir: std::path::PathBuf, app_name: &str) -> Command
         Command::WorkspaceSelect { dir }
     } else {
         Command::WorkspaceInit { dir, sync: true }
-    }
-}
-
-/// Where to bring workspace `name`: a folder the user picks, or — without a folder dialog —
-/// the app's storage, where it gets a folder of its own.
-fn bring_into(ui: &egui::Ui, name: &str) -> Option<std::path::PathBuf> {
-    if platform::folder_picker_available() {
-        platform::pick_folder(&tr!(ui, "sapphire-workspaces-bring-title", name = name))
-    } else {
-        platform::app_storage().map(std::path::Path::to_path_buf)
     }
 }
 
@@ -440,5 +524,38 @@ mod tests {
         picker.on_outcome(&Err("move failed".into()));
         assert_eq!(picker.error, Some(backend_error("move failed")));
         assert!(picker.confirm.as_ref().unwrap().error.is_none());
+    }
+
+    #[test]
+    fn a_join_outcome_goes_back_to_its_form() {
+        let mut picker = WorkspacePicker {
+            joining: true,
+            ..WorkspacePicker::default()
+        };
+        picker.join.ticket = "t".into();
+        picker.on_outcome(&Err("already used".into()));
+        assert_eq!(picker.join.error, Some(backend_error("already used")));
+        assert!(picker.error.is_none());
+        assert_eq!(picker.join.ticket, "t", "kept to try again");
+
+        picker.joining = true;
+        picker.on_outcome(&Ok(CommandOutput::Done));
+        assert!(picker.join.ticket.is_empty(), "cleared on success");
+    }
+
+    #[test]
+    fn a_join_needs_the_ticket_and_the_invited_name() {
+        let mut join = JoinDialog {
+            ticket: " sapphire:abc ".into(),
+            ..JoinDialog::default()
+        };
+        assert!(join.submission("/w".into()).is_none());
+        join.device_name = "phone".into();
+        join.claim = true;
+        assert!(matches!(
+            join.submission("/w".into()),
+            Some(Command::WorkspaceJoin { ticket, device_name: Some(name), claim: true, .. })
+                if ticket == "sapphire:abc" && name == "phone"
+        ));
     }
 }

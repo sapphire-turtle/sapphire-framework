@@ -1,8 +1,8 @@
 pub mod app_dirs;
 pub mod args;
-pub mod bridge_embedder;
 pub mod config;
 pub mod context;
+pub mod embed;
 pub mod indexer;
 pub mod logging;
 pub mod vectors;
@@ -27,12 +27,12 @@ pub use clap;
 pub use corundum_framework_platform::dirs;
 pub use serde;
 
-pub use bridge_embedder::BridgeEmbedder;
 pub use config::{HybridConfig, RetrieveConfig, VectorDb};
 pub use context::{
     AppContext, DEFAULT_WORKSPACE_NAME, MAX_PROTOCOL_PREFIX, WORKSPACES_DIR, default_workspace_dir,
     workspaces_dir,
 };
+pub use embed::{EmbedProvider, EmbedSource};
 pub use indexer::{
     IndexHook, SyncReport, SyncWithHookError, path_to_doc_id, sync_workspace,
     sync_workspace_full_with_hook, sync_workspace_incremental, sync_workspace_with_hook,

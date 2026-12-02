@@ -47,10 +47,15 @@ const FRAMEWORK_NAMES: [&str; 5] = sapphire_framework_settings::SERVER_NAMES;
 /// The framework's tables the device file is checked under: the names it defines keys in.
 /// Every other name in the file is the application's business (an application keeps its
 /// own `[workspace]` there, say).
-const CHECKED_NAMES: [&str; 2] = ["http", "update"];
+const CHECKED_NAMES: [&str; 4] = ["http", "update", "net", "embed"];
+
+/// The endpoint's and the embedder's tables, the framework's since they left the bridge
+/// (#442).
+pub(crate) const NODE_NAMES: [&str; 2] = ["net", "embed"];
 
 /// The bridge's top-level names: owned by no one here, so no key of this server takes them.
-pub(crate) const BRIDGE_NAMES: [&str; 3] = ["net", "embed", "gui"];
+/// `gui.*` stays the bridge's until the Appearance page moves (#442, step 4).
+pub(crate) const BRIDGE_NAMES: [&str; 1] = ["gui"];
 
 /// An application's own settings: what they are, and a check of the edited files as a
 /// whole.
@@ -288,7 +293,177 @@ fn framework_defs(endpoints: &[HttpEndpoint]) -> Vec<SettingDef> {
         Some(Value::Bool(true)),
         "Look for newer releases of the application, at start and once a day",
     ));
+    defs.extend(node_defs());
     defs
+}
+
+/// The endpoint's (`net.*`) and the embedder's (`embed.*`) settings (#442, spec §6, §8).
+///
+/// `net.relays` and `net.use_default_relays` may be set in the workspace too: there they are
+/// announced to every member and merged with the device's, as the workgroup's were. The
+/// embedding models are the workspace's, so the vectors of a workspace agree on every device;
+/// the switches, the weights' format and their cache are the device's.
+pub(crate) fn node_defs() -> Vec<SettingDef> {
+    use sapphire_bridge_api::{
+        DEFAULT_DIMENSION, DEFAULT_MAX_TOKENS, LOCAL_MODEL, MAX_TOKENS, QType,
+    };
+
+    let net = sapphire_framework_net::net::NetConfig::default();
+    let def = |key: &str,
+               kind: Kind,
+               scopes: &[Scope],
+               apply: Apply,
+               default: Option<Value>,
+               section: &str,
+               doc: &str| SettingDef {
+        key: key.into(),
+        kind,
+        scopes: scopes.to_vec(),
+        overridable: false,
+        apply,
+        default,
+        section: section.into(),
+        doc: doc.into(),
+        process: Process::App,
+    };
+    let int = |min: i64, max: i64| Kind::Int { min, max };
+    let device = &[Scope::Device][..];
+    let workspace = &[Scope::Workspace][..];
+    let announced = &[Scope::Device, Scope::Workspace][..];
+    vec![
+        def(
+            "net.discovery",
+            Kind::Bool,
+            device,
+            Apply::Restart,
+            Some(Value::Bool(net.discovery)),
+            "Network",
+            "Use discovery services to find peers",
+        ),
+        def(
+            "net.relays",
+            Kind::List {
+                item: Box::new(Kind::Url),
+            },
+            announced,
+            Apply::Restart,
+            Some(Value::List(Vec::new())),
+            "Network",
+            "Relay URLs to use, in addition to the public ones; in the workspace, announced to every device",
+        ),
+        def(
+            "net.use_default_relays",
+            Kind::Bool,
+            announced,
+            Apply::Restart,
+            Some(Value::Bool(net.use_default_relays)),
+            "Network",
+            "Keep the public relays on alongside `net.relays`; off only when the device and the workspace both say so",
+        ),
+        def(
+            "embed.cache_dir",
+            Kind::Path,
+            device,
+            Apply::Live,
+            None,
+            "Embedding",
+            "Where the local model's files are cached; unset = the Hugging Face cache (the app's own on a phone)",
+        ),
+        def(
+            "embed.local.enabled",
+            Kind::Bool,
+            device,
+            Apply::Live,
+            None,
+            "Embedding",
+            "Switch for the local model; unset = on when it is configured and the CPU has AVX2",
+        ),
+        def(
+            "embed.local.qtype",
+            Kind::Enum {
+                choices: QType::ALL.iter().map(|q| q.as_str().to_owned()).collect(),
+            },
+            device,
+            Apply::Live,
+            None,
+            "Embedding",
+            "How this device holds the local model's weights; unset = f16",
+        ),
+        def(
+            "embed.remote.enabled",
+            Kind::Bool,
+            device,
+            Apply::Live,
+            None,
+            "Embedding",
+            "Switch for the remote model; unset = on when it is configured",
+        ),
+        def(
+            "embed.local.model",
+            Kind::Enum {
+                choices: vec![LOCAL_MODEL.to_owned()],
+            },
+            workspace,
+            Apply::Live,
+            None,
+            "Embedding",
+            "The local model; setting it configures the local slot",
+        ),
+        def(
+            "embed.local.dimension",
+            int(64, 2048),
+            workspace,
+            Apply::Live,
+            Some(Value::Int(i64::from(DEFAULT_DIMENSION))),
+            "Embedding",
+            "Output dimension of the local model",
+        ),
+        def(
+            "embed.local.max_tokens",
+            int(1, MAX_TOKENS as i64),
+            workspace,
+            Apply::Live,
+            Some(Value::Int(DEFAULT_MAX_TOKENS as i64)),
+            "Embedding",
+            "Content tokens the local model keeps",
+        ),
+        def(
+            "embed.remote.endpoint",
+            Kind::Url,
+            workspace,
+            Apply::Live,
+            None,
+            "Embedding",
+            "The remote endpoint's base URL; setting it configures the remote slot",
+        ),
+        def(
+            "embed.remote.model",
+            Kind::String { non_empty: true },
+            workspace,
+            Apply::Live,
+            None,
+            "Embedding",
+            "The remote model's name at the endpoint",
+        ),
+        def(
+            "embed.remote.dimension",
+            int(1, 65536),
+            workspace,
+            Apply::Live,
+            None,
+            "Embedding",
+            "Output dimension of the remote model",
+        ),
+        def(
+            "embed.remote.key",
+            Kind::Secret,
+            device,
+            Apply::Live,
+            None,
+            "Embedding",
+            "The remote endpoint's API key",
+        ),
+    ]
 }
 
 /// The framework as a settings owner, with the switches of the application's HTTP
@@ -369,7 +544,10 @@ pub(crate) fn registry(
                 "an application's top-level name is one segment, without a dot".to_owned(),
             ));
         }
-        if FRAMEWORK_NAMES.contains(&name.as_str()) || BRIDGE_NAMES.contains(&name.as_str()) {
+        if FRAMEWORK_NAMES.contains(&name.as_str())
+            || NODE_NAMES.contains(&name.as_str())
+            || BRIDGE_NAMES.contains(&name.as_str())
+        {
             return Err(invalid(format!(
                 "`{name}` is kept by the framework, not an application's"
             )));
@@ -424,6 +602,7 @@ pub(crate) fn registry(
     // No owner has this index: the bridge's names are reserved against both.
     const NO_OWNER: usize = usize::MAX;
     let mut reserved: Vec<(&str, usize)> = FRAMEWORK_NAMES.iter().map(|n| (*n, 0)).collect();
+    reserved.extend(NODE_NAMES.iter().map(|n| (*n, 0)));
     reserved.push((ctx.app_name, 1));
     reserved.extend(names.iter().map(|n| (n.as_str(), 1)));
     reserved.extend(BRIDGE_NAMES.iter().map(|n| (*n, NO_OWNER)));
@@ -699,6 +878,8 @@ pub struct Settings {
 }
 
 struct Inner {
+    /// Where the files are, for what the registry does not answer: a secret's value.
+    files: SettingsFiles,
     registry: Registry,
     start: StartState,
     /// Effective values, secrets and unset keys left out.
@@ -735,6 +916,7 @@ impl Settings {
         let start = StartState::capture(&registry)?;
         Ok(Settings {
             inner: Arc::new(Inner {
+                files,
                 registry,
                 start,
                 values: RwLock::new(values),
@@ -767,6 +949,7 @@ impl Settings {
             .collect();
         Ok(Settings {
             inner: Arc::new(Inner {
+                files,
                 registry,
                 start: StartState::default(),
                 values: RwLock::new(values),
@@ -795,6 +978,72 @@ impl Settings {
     /// value is of another kind.
     pub fn get_as<T: FromValue>(&self, key: &str) -> Option<T> {
         self.get(key).and_then(T::from_value)
+    }
+
+    /// `[net]` as this device sets it, and as the selected workspace announces it to every
+    /// member (`None` with no workspace, or one that announces nothing).
+    ///
+    /// The two are read apart rather than resolved to one value: they are merged, a relay
+    /// of either side being used (`sapphire_framework_net::relay::merge_relays`).
+    #[cfg(any(feature = "p2p", test))]
+    pub(crate) fn net_configs(
+        &self,
+    ) -> Result<(
+        sapphire_framework_net::net::NetConfig,
+        Option<sapphire_framework_net::net::NetConfig>,
+    )> {
+        let device = self.net_config(Scope::Device)?.unwrap_or_default();
+        // No workspace selected, or one whose file cannot be read: nothing is announced.
+        let announced = match self.net_config(Scope::Workspace) {
+            Ok(announced) => announced,
+            Err(err) => {
+                tracing::debug!("no network settings from the workspace: {err}");
+                None
+            }
+        };
+        Ok((device, announced))
+    }
+
+    /// The `[net]` keys `scope`'s file holds, over the defaults; `None` when it holds none.
+    #[cfg(any(feature = "p2p", test))]
+    fn net_config(&self, scope: Scope) -> Result<Option<sapphire_framework_net::net::NetConfig>> {
+        let entries = sapphire_framework_settings::list(&self.inner.registry, Some(scope), None)?;
+        let mut net = sapphire_framework_net::net::NetConfig::default();
+        let mut any = false;
+        for entry in entries {
+            let sapphire_framework_settings::EntryValue::Value(value) = entry.value else {
+                continue;
+            };
+            match entry.key.as_str() {
+                "net.discovery" => {
+                    if let Some(on) = bool::from_value(value) {
+                        net.discovery = on;
+                        any = true;
+                    }
+                }
+                "net.relays" => {
+                    if let Some(relays) = Vec::<String>::from_value(value) {
+                        net.relays = relays;
+                        any = true;
+                    }
+                }
+                "net.use_default_relays" => {
+                    if let Some(on) = bool::from_value(value) {
+                        net.use_default_relays = on;
+                        any = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(any.then_some(net))
+    }
+
+    /// The value of the secret `key`, read from its owner-only file; `None` when unset.
+    pub(crate) fn secret(&self, key: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.inner.files.secret(key)).ok()?;
+        let value = text.trim();
+        (!value.is_empty()).then(|| value.to_owned())
     }
 
     /// Bumped whenever the effective value of a key that applies live changes: after a
@@ -1355,6 +1604,49 @@ mod tests {
         ))
     }
 
+    /// Whether `key` is one of the endpoint's or the embedder's.
+    fn is_node(key: &str) -> bool {
+        NODE_NAMES.contains(&key.split('.').next().unwrap())
+    }
+
+    #[test]
+    fn the_endpoint_reads_the_devices_net_and_the_workspaces_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = context(tmp.path());
+        let files = SettingsFiles::for_app(&ctx).unwrap();
+        let root = tmp.path().join("notes");
+        let marker = root.join(format!(".{}", ctx.app_name));
+        std::fs::create_dir_all(&marker).unwrap();
+        std::fs::create_dir_all(files.device().parent().unwrap()).unwrap();
+        std::fs::write(
+            files.device(),
+            "[net]\ndiscovery = false\nrelays = [\"https://a.example/\"]\n",
+        )
+        .unwrap();
+
+        // No workspace: nothing is announced.
+        let settings = Settings::load(&ctx, Arc::new(())).unwrap();
+        let (device, announced) = settings.net_configs().unwrap();
+        assert!(!device.discovery);
+        assert_eq!(device.relays, vec!["https://a.example/".to_owned()]);
+        assert!(device.use_default_relays);
+        assert!(announced.is_none());
+
+        // A workspace announces its relays to every member.
+        SelectionFile::for_app(&ctx)
+            .save(&crate::selection::Selection { root, sync: false })
+            .unwrap();
+        std::fs::write(
+            marker.join("config.toml"),
+            "[net]\nrelays = [\"https://b.example/\"]\nuse_default_relays = false\n",
+        )
+        .unwrap();
+        let (_, announced) = settings.net_configs().unwrap();
+        let announced = announced.expect("announced");
+        assert_eq!(announced.relays, vec!["https://b.example/".to_owned()]);
+        assert!(!announced.use_default_relays);
+    }
+
     #[test]
     fn an_endpoint_gets_a_switch_among_the_framework_settings() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1362,7 +1654,11 @@ mod tests {
         let files = SettingsFiles::for_app(&ctx).unwrap();
         let reg = registry(&ctx, &files, endpoints(&["acp"])).unwrap();
         let schema = reg.schema();
-        let keys: Vec<_> = schema.iter().map(|d| d.key.as_str()).collect();
+        let keys: Vec<_> = schema
+            .iter()
+            .map(|d| d.key.as_str())
+            .filter(|k| !is_node(k))
+            .collect();
         assert_eq!(
             keys,
             vec![
@@ -1433,7 +1729,11 @@ mod tests {
         let reg = registry(&ctx, &files, one(def)).unwrap();
         let schema = reg.schema();
         assert_eq!(
-            schema.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(),
+            schema
+                .iter()
+                .map(|d| d.key.as_str())
+                .filter(|k| !is_node(k))
+                .collect::<Vec<_>>(),
             vec![
                 "http.listen",
                 "http.allowed_hosts",

@@ -24,6 +24,8 @@ pub use grain_id::GrainId;
 /// The bridge's API, for the methods an app server relays to it ([`bridge::RELAYED`]) and
 /// the types they carry, so a client needs no second dependency.
 pub use sapphire_bridge_api as bridge;
+/// `embed.info`: the model this server embeds with, and why it does not.
+pub use sapphire_bridge_api::{EMBED_INFO, EmbedInfoResult, EmbedModelInfo, EmbedNote};
 
 /// The version of the app server's API: the framework's methods below and their types.
 ///

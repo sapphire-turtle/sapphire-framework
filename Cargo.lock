@@ -7646,7 +7646,6 @@ dependencies = [
  "corundum-framework-package",
  "corundum-framework-platform",
  "sapphire-framework-bridge",
- "sapphire-framework-bridge-embed",
  "sapphire-framework-gui",
  "tempfile",
  "tokio",
@@ -7660,7 +7659,6 @@ dependencies = [
  "clap",
  "sapphire-framework-bridge",
  "sapphire-framework-bridge-api",
- "sapphire-framework-bridge-embed",
  "tempfile",
  "tokio",
  "tracing",
@@ -7674,7 +7672,7 @@ dependencies = [
  "corundum-framework-service",
  "sapphire-framework-backend",
  "sapphire-framework-bridge",
- "sapphire-framework-bridge-embed",
+ "sapphire-framework-embed",
  "sapphire-framework-frontmatter",
  "sapphire-framework-gui",
  "sapphire-framework-ipc",
@@ -7770,7 +7768,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sapphire-framework-bridge-embed"
+name = "sapphire-framework-embed"
 version = "0.29.2"
 dependencies = [
  "async-trait",
@@ -7779,8 +7777,9 @@ dependencies = [
  "corundum-framework-platform",
  "hf-hub",
  "image",
- "sapphire-framework-bridge",
  "sapphire-framework-bridge-api",
+ "sapphire-framework-server",
+ "sapphire-framework-workspace",
  "serde",
  "serde_json",
  "tempfile",
@@ -8067,13 +8066,13 @@ dependencies = [
 name = "sapphire-framework-workspace"
 version = "0.29.2"
 dependencies = [
+ "async-trait",
  "clap",
  "corundum-framework-platform",
  "half",
  "indexmap",
  "md-5",
  "sapphire-framework-bridge-api",
- "sapphire-framework-bridge-client",
  "sapphire-framework-ipc",
  "sapphire-framework-retrieve",
  "sapphire-framework-track",

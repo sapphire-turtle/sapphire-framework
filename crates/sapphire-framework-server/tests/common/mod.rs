@@ -6,7 +6,7 @@
 //! `converge.rs` exercises (#442).
 //!
 //! Each host also runs a bridge of its own, on a network of its own, for what still goes
-//! through one until the embedder and its pages move into the app server: embedding, and the
+//! through one until its pages move into the app server: the
 //! relayed `bridge.*` and `embed.*` methods. Sync never touches it.
 //!
 //! Every piece is in this process rather than spawned: two hosts cannot hold two values of
@@ -69,7 +69,7 @@ pub fn ctx() -> &'static AppContext {
 }
 
 /// One machine: its app server, its sync node, its workspace — and its bridge, for
-/// embedding and the relayed pages.
+/// the relayed pages.
 pub struct Host {
     /// Kept for the host's whole life: [`Host::restart`] brings the processes back against
     /// these same directories. An `Option` because `restart` moves it into the rebuilt host,
@@ -95,8 +95,8 @@ pub struct Host {
     /// The bridge runs on its own runtime, because a bridge is its own process: dropping
     /// the runtime is the only thing that closes the connections it accepted.
     bridge: Option<tokio::runtime::Runtime>,
-    /// The embedding provider its bridge serves, kept so a restart serves it again.
-    embed: Option<Arc<dyn sapphire_framework_bridge::EmbedProvider>>,
+    /// The provider its server embeds with, kept so a restart embeds with it again.
+    embed: Option<Arc<dyn sapphire_framework_server::EmbedProvider>>,
     /// Whether the app server runs under `serve_restarting`, so `server.restart` rebuilds
     /// it in place.
     restarting: bool,
@@ -140,13 +140,13 @@ pub async fn start_host_with_priority(
     .await
 }
 
-/// A fresh host whose bridge embeds with `provider`, at `priority`.
+/// A fresh host whose server embeds with `provider`, at `priority`.
 pub async fn start_host_embedding(
     net: &LoopbackNetwork,
     node_id: &str,
     device_name: &str,
     priority: u8,
-    provider: Arc<dyn sapphire_framework_bridge::EmbedProvider>,
+    provider: Arc<dyn sapphire_framework_server::EmbedProvider>,
 ) -> Host {
     build(
         net,
@@ -222,7 +222,7 @@ async fn build(
     node_id: &str,
     device_name: &str,
     priority: u8,
-    embed: Option<Arc<dyn sapphire_framework_bridge::EmbedProvider>>,
+    embed: Option<Arc<dyn sapphire_framework_server::EmbedProvider>>,
     tmp: tempfile::TempDir,
     restarting: bool,
 ) -> Host {
@@ -243,7 +243,7 @@ async fn build(
 
     let bridge_dir = BridgeDir::at(tmp.path().join("bridge")).unwrap();
     let control = Endpoint::in_dir("bridge", runtime_dir.clone());
-    let bridge_runtime = start_bridge(&bridge_dir, &runtime_dir, embed.clone()).await;
+    let bridge_runtime = start_bridge(&bridge_dir, &runtime_dir).await;
 
     let endpoint = Endpoint::in_dir(ctx.app_name, runtime_dir.clone());
     // Each host its own selection: the hosts share this process's config directory.
@@ -258,24 +258,27 @@ async fn build(
             node_id.to_owned(),
             tmp.path().to_owned(),
         );
+        let provider = embed.clone();
         let build = move |_: &Settings| {
-            AppServer::new(ctx, VERSION)
+            let server = AppServer::new(ctx, VERSION)
                 .endpoint(endpoint.clone())
                 .selection_file(selection.clone())
                 .bridge_connector(BridgeConnector::at(control.clone(), "test", VERSION))
-                .sync(sync_runtime(ctx, node(&net, &node_id, &tmp_path), &control))
+                .sync(sync_runtime(ctx, node(&net, &node_id, &tmp_path)));
+            embedding(server, &provider)
         };
         (
             None,
             tokio::spawn(sapphire_framework_server::serve_restarting(ctx, (), build)),
         )
     } else {
-        let runtime = sync_runtime(ctx, node(net, node_id, tmp.path()), &control);
+        let runtime = sync_runtime(ctx, node(net, node_id, tmp.path()));
         let server = AppServer::new(ctx, VERSION)
             .endpoint(endpoint.clone())
             .selection_file(selection)
             .bridge_connector(BridgeConnector::at(control.clone(), "test", VERSION))
             .sync(Arc::clone(&runtime));
+        let server = embedding(server, &embed);
         (
             Some(runtime),
             tokio::spawn(async move { server.run().await }),
@@ -331,11 +334,20 @@ async fn build(
     }
 }
 
-/// A sync runtime over `node`, embedding through the bridge at `control`, with the test's
-/// backfill timing.
-fn sync_runtime(ctx: &'static AppContext, node: Arc<Node>, control: &Endpoint) -> Arc<SyncRuntime> {
-    // Embedding asks this host's own bridge, not the process environment's.
-    let runtime = Arc::new(SyncRuntime::new(ctx, node).with_bridge_endpoint(control.clone()));
+/// `server`, embedding with `provider` when there is one.
+fn embedding(
+    server: AppServer,
+    provider: &Option<Arc<dyn sapphire_framework_server::EmbedProvider>>,
+) -> AppServer {
+    match provider {
+        Some(provider) => server.embed_provider(Arc::clone(provider)),
+        None => server,
+    }
+}
+
+/// A sync runtime over `node`, with the test's backfill timing.
+fn sync_runtime(ctx: &'static AppContext, node: Arc<Node>) -> Arc<SyncRuntime> {
+    let runtime = Arc::new(SyncRuntime::new(ctx, node));
     // A test cannot wait ten minutes: the primary fills in at once, and looks every second.
     runtime.set_backfill_timing(sapphire_framework_server::BackfillTiming {
         grace: Duration::ZERO,
@@ -547,12 +559,11 @@ fn client_info(kind: &str) -> ClientInfo {
 }
 
 /// Start a host's bridge on a runtime of its own — see [`Host`]'s `bridge` for why — and
-/// wait until it listens. It has no workgroup and a network of its own: it serves embedding
-/// and the relayed pages, not sync.
+/// wait until it listens. It has no workgroup and a network of its own: it serves
+/// the relayed pages alone.
 async fn start_bridge(
     bridge_dir: &BridgeDir,
     runtime_dir: &std::path::Path,
-    embed: Option<Arc<dyn sapphire_framework_bridge::EmbedProvider>>,
 ) -> tokio::runtime::Runtime {
     let control = Endpoint::in_dir("bridge", runtime_dir.to_path_buf());
     let data = Endpoint::in_dir("bridge-data", runtime_dir.to_path_buf());
@@ -567,7 +578,7 @@ async fn start_bridge(
                 VERSION,
             )
             .map(|bridge| {
-                let bridge = bridge
+                bridge
                     .net(NetConfig {
                         wake_on_sync: false,
                         discovery: false,
@@ -575,11 +586,7 @@ async fn start_bridge(
                         use_default_relays: false,
                     })
                     .control_endpoint(control.clone())
-                    .data_endpoint(data.clone());
-                match &embed {
-                    Some(provider) => bridge.embed_provider(Arc::clone(provider)),
-                    None => bridge,
-                }
+                    .data_endpoint(data.clone())
             });
             std::future::ready(bridge)
         }

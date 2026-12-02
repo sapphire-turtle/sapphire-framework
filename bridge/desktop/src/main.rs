@@ -147,7 +147,8 @@ fn main() -> std::process::ExitCode {
     };
     let dispatched = runtime.block_on(command.dispatch_with(
         env!("CARGO_PKG_VERSION"),
-        Some(sapphire_framework_bridge_embed::factory::factory()),
+        // Every app's vectors come from its own server (#442).
+        None,
     ));
     match dispatched {
         Ok(code) => std::process::ExitCode::from(code as u8),

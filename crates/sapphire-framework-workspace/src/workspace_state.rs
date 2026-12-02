@@ -9,8 +9,8 @@ use sapphire_retrieve::{
 use sapphire_track::TrackStore;
 
 use crate::{
-    bridge_embedder::BridgeEmbedder,
     config::{HybridConfig, VectorDb},
+    embed::{EmbedProvider, EmbedSource, ProviderEmbedder},
     error::{Error, Result},
     indexer::{
         IndexHook, SyncReport, SyncWithHookError, build_document_from_disk, file_stamp,
@@ -56,8 +56,10 @@ pub struct WorkspaceState {
     /// mtime/size-based change-detection store (see [`sapphire_track`]). Unlike the
     /// retrieve backend it is never swapped at runtime, so it needs no lock.
     track_db: Arc<dyn TrackStore + Send + Sync>,
-    /// The embedder: `None` until the bridge was asked, `Some(None)` when it does not embed.
-    /// Replaced when the bridge switches models (see [`refresh_embedder`](Self::refresh_embedder)).
+    /// What embeds here, when anything does: see [`set_embed_source`](Self::set_embed_source).
+    embed_source: RwLock<Option<EmbedSource>>,
+    /// The embedder: `None` until the source was asked, `Some(None)` when nothing embeds.
+    /// Replaced when the model changes (see [`refresh_embedder`](Self::refresh_embedder)).
     embedder: RwLock<Option<Option<Installed>>>,
     /// See [`WorkspaceState::set_vector_db`].
     vector_db: Mutex<VectorDb>,
@@ -67,8 +69,8 @@ pub struct WorkspaceState {
 #[derive(Clone)]
 struct Installed {
     embedder: Arc<dyn Embedder + Send + Sync>,
-    /// The bridge connection behind it; `None` for one a test installed, never replaced.
-    bridge: Option<Arc<BridgeEmbedder>>,
+    /// The provider behind it; `None` for one a test installed, never replaced.
+    provider: Option<Arc<dyn EmbedProvider>>,
     /// The model the store is configured for.
     info: EmbedModelInfo,
 }
@@ -129,13 +131,6 @@ impl sapphire_retrieve::VectorSource for FileVectors<'_> {
             tracing::warn!("could not write the vector file for {hash}: {err}");
         }
     }
-}
-
-/// Ask the bridge at `endpoint` (default: the standard one) for an embedder.
-fn connect(
-    endpoint: Option<sapphire_ipc::Endpoint>,
-) -> Option<(Arc<BridgeEmbedder>, EmbedModelInfo)> {
-    BridgeEmbedder::connect(endpoint).map(|(e, info)| (Arc::new(e), info))
 }
 
 /// The full-text query `params` ask for.
@@ -258,6 +253,7 @@ impl WorkspaceState {
             retrieve_db: Mutex::new(backend),
             track_db,
             workspace,
+            embed_source: RwLock::new(None),
             embedder: RwLock::new(None),
             vector_db: Mutex::new(default_vector_db()),
         })
@@ -280,6 +276,7 @@ impl WorkspaceState {
             retrieve_db: Mutex::new(backend),
             track_db,
             workspace,
+            embed_source: RwLock::new(None),
             embedder: RwLock::new(None),
             vector_db: Mutex::new(default_vector_db()),
         })
@@ -308,7 +305,7 @@ impl WorkspaceState {
         Some(Arc::clone(&slot.as_ref()?.as_ref()?.embedder))
     }
 
-    /// Whether the bridge has been asked for an embedder yet.
+    /// Whether the source has been asked for an embedder yet.
     fn asked(&self) -> bool {
         self.embedder
             .read()
@@ -666,7 +663,7 @@ impl WorkspaceState {
 
     /// Choose the vector database. [`VectorDb::None`] means no embedder is ever loaded and
     /// search stays FTS only; the default is [`VectorDb::Redb`] with the `redb-store`
-    /// feature, so embedding is on whenever the bridge offers it.
+    /// feature, so embedding is on whenever a provider is there.
     ///
     /// Apps pass their `RetrieveConfig.db` here. Setting it after an embedder was loaded
     /// hides that embedder from [`embedder`](Self::embedder) without unloading it.
@@ -679,80 +676,61 @@ impl WorkspaceState {
         *self.vector_db.lock().unwrap()
     }
 
-    /// Ask the bridge for an embedder (sync). Idempotent: the bridge is asked once.
+    /// Embed with what `source` answers from now on. An app server sets it as it opens the
+    /// workspace; without one, nothing embeds and search stays FTS only.
+    pub fn set_embed_source(&self, source: EmbedSource) {
+        *self.embed_source.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    /// The provider in use now, with the model it serves.
+    fn provider(&self) -> Option<(Arc<dyn EmbedProvider>, EmbedModelInfo)> {
+        let source = self
+            .embed_source
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        let provider = source()?;
+        let info = provider.info()?;
+        Some((provider, info))
+    }
+
+    /// Load the embedder (sync). Idempotent: the source is asked once.
     ///
-    /// When the bridge embeds, its model and dimension configure the vector store (vectors
-    /// from another model or dimension are dropped and become pending again). When it is
-    /// absent or does not embed, there is no embedder and search falls back to FTS.
+    /// When there is a provider, its model and dimension configure the vector store (vectors
+    /// from another model or dimension are dropped and become pending again). When there is
+    /// none, there is no embedder and search falls back to FTS.
     pub fn load_embedder(&self) -> Result<()> {
-        self.load_embedder_at(None)
-    }
-
-    /// [`load_embedder`](Self::load_embedder), asking the bridge at `endpoint`.
-    fn load_embedder_at(&self, endpoint: Option<sapphire_ipc::Endpoint>) -> Result<()> {
         if self.asked() || !self.wants_embedder()? {
             return Ok(());
         }
-        self.install_embedder(connect(endpoint), false)
+        self.install_embedder(self.provider(), false)
     }
 
-    /// Async version of [`load_embedder`](Self::load_embedder): the bridge is asked on
-    /// `spawn_blocking`.
+    /// Async version of [`load_embedder`](Self::load_embedder).
     pub async fn load_embedder_async(&self) -> Result<()> {
-        if self.asked() || !self.wants_embedder()? {
-            return Ok(());
-        }
-        let found = tokio::task::spawn_blocking(|| connect(None))
-            .await
-            .map_err(|e| Error::Io(std::io::Error::other(e)))?;
-        self.install_embedder(found, false)
+        self.load_embedder()
     }
 
-    /// Ask the bridge again which model it serves, and follow it: a different model or
+    /// Ask the source again which model it serves, and follow it: a different model or
     /// dimension reconfigures the vector store (vectors of the old model are dropped and
-    /// their documents become pending), and a bridge that stopped embedding removes the
+    /// their documents become pending), and a source that stopped embedding removes the
     /// embedder, so search falls back to FTS. [`sync_and_embed`](Self::sync_and_embed)
     /// calls it every time.
     pub async fn refresh_embedder(&self) -> Result<()> {
-        self.refresh_embedder_at(None).await
-    }
-
-    /// [`refresh_embedder`](Self::refresh_embedder), asking the bridge at `endpoint` (the
-    /// standard one when `None`): for a server whose bridge is not the host's default.
-    pub async fn refresh_embedder_at(
-        &self,
-        endpoint: Option<sapphire_ipc::Endpoint>,
-    ) -> Result<()> {
         if !self.wants_embedder()? {
             return Ok(());
         }
-        let current = {
+        {
             let slot = self.embedder.read().unwrap_or_else(|e| e.into_inner());
-            match slot.as_ref().and_then(Option::as_ref) {
-                // Installed by a test: there is no bridge to follow.
-                Some(Installed { bridge: None, .. }) => return Ok(()),
-                Some(Installed {
-                    bridge: Some(bridge),
-                    ..
-                }) => Some(Arc::clone(bridge)),
-                None => None,
+            // Installed by a test: there is no source to follow.
+            if let Some(Some(Installed { provider: None, .. })) = slot.as_ref() {
+                return Ok(());
             }
-        };
-        let found = tokio::task::spawn_blocking(move || match current {
-            // The same connection, asked again; a broken one is replaced.
-            Some(bridge) => match bridge.current() {
-                Ok(Some(info)) => Some((bridge, info)),
-                Ok(None) => None,
-                Err(_) => connect(endpoint),
-            },
-            None => connect(endpoint),
-        })
-        .await
-        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
-        self.install_embedder(found, true)
+        }
+        self.install_embedder(self.provider(), true)
     }
 
-    /// Install `e` as the embedder for a `model` of `dim` dimensions, without a bridge.
+    /// Install `e` as the embedder for a `model` of `dim` dimensions, without a source.
     ///
     /// The vector store is configured as [`load_embedder`](Self::load_embedder) would, so
     /// semantic search works in tests. A no-op under [`VectorDb::None`], where no embedder
@@ -771,7 +749,7 @@ impl WorkspaceState {
         self.retrieve_db().configure_vectors(model, dim)?;
         *self.embedder.write().unwrap_or_else(|e| e.into_inner()) = Some(Some(Installed {
             embedder: Arc::from(e),
-            bridge: None,
+            provider: None,
             info: EmbedModelInfo {
                 model: model.to_owned(),
                 dimension: dim,
@@ -795,13 +773,13 @@ impl WorkspaceState {
         }
     }
 
-    /// Configure the vector store for what the bridge answered, and keep the embedder.
+    /// Configure the vector store for the provider found, and keep its embedder.
     ///
-    /// A first probe (`replace` false) keeps an embedder a concurrent caller installed
+    /// A first load (`replace` false) keeps an embedder a concurrent caller installed
     /// first; a refresh replaces it. The store is reconfigured only when the model changed.
     fn install_embedder(
         &self,
-        found: Option<(Arc<BridgeEmbedder>, EmbedModelInfo)>,
+        found: Option<(Arc<dyn EmbedProvider>, EmbedModelInfo)>,
         replace: bool,
     ) -> Result<()> {
         let mut slot = self.embedder.write().unwrap_or_else(|e| e.into_inner());
@@ -809,29 +787,28 @@ impl WorkspaceState {
             return Ok(());
         }
         let installed = match found {
-            Some((bridge, info)) => {
+            Some((provider, info)) => {
                 let configured = slot.as_ref().and_then(Option::as_ref).map(|i| &i.info);
                 if configured != Some(&info) {
                     if configured.is_some() {
                         tracing::info!(
-                            "the bridge now embeds with {} ({} dimensions); re-embedding",
+                            "now embedding with {} ({} dimensions); re-embedding",
                             info.model,
                             info.dimension
                         );
                     }
                     self.retrieve_db()
                         .configure_vectors(&info.model, info.dimension)?;
-                    bridge.set_info(info.clone());
                 }
                 Some(Installed {
-                    embedder: Arc::clone(&bridge) as Arc<dyn Embedder + Send + Sync>,
-                    bridge: Some(bridge),
+                    embedder: Arc::new(ProviderEmbedder::new(Arc::clone(&provider), info.clone())),
+                    provider: Some(provider),
                     info,
                 })
             }
             None => {
                 if slot.as_ref().is_some_and(Option::is_some) {
-                    tracing::info!("the bridge no longer embeds; search falls back to FTS");
+                    tracing::info!("embedding is off; search falls back to FTS");
                 }
                 None
             }
@@ -882,7 +859,7 @@ impl WorkspaceState {
         sync_workspace_with_hook(&self.workspace, self.retrieve_db(), self.track_db(), hook)
     }
 
-    /// Sync and, when the bridge embeds, embed pending documents.
+    /// Sync and, when there is an embedder, embed pending documents.
     ///
     /// Embedding never fails the sync: an error is logged and `embedded` is 0, and the
     /// documents stay pending for the next run.
@@ -911,7 +888,7 @@ impl WorkspaceState {
     }
 
     /// Embed all pending documents (sync). Loads the embedder if needed; without one
-    /// (no bridge, embedding disabled, or [`VectorDb::None`]) nothing is embedded.
+    /// (embedding disabled, or [`VectorDb::None`]) nothing is embedded.
     pub fn embed_pending(&self, on_progress: impl Fn(usize, usize)) -> Result<usize> {
         self.load_embedder()?;
         let Some(embedder) = self.embedder() else {
@@ -928,8 +905,8 @@ impl WorkspaceState {
     /// the other devices. The embedder must have been loaded (see
     /// [`refresh_embedder`](Self::refresh_embedder)); without one nothing happens.
     ///
-    /// `batch_size` texts go to the bridge per request: a background pass keeps it small,
-    /// so a search query is not stuck behind it on the bridge's one worker (#188).
+    /// `batch_size` texts go to the provider per request: a background pass keeps it small,
+    /// so a search query is not stuck behind it on the provider's one worker (#188).
     pub fn embed_pending_with(&self, policy: &EmbedPolicy<'_>, batch_size: usize) -> Result<usize> {
         let Some(embedder) = self.embedder() else {
             return Ok(0);
@@ -1393,6 +1370,8 @@ mod tests {
             (tmp, state)
         }
 
+        use crate::embed::testing::{FakeProvider, model_info};
+
         /// Three dimensions: "apple", "banana", and a constant so no vector is zero.
         struct FakeEmbedder;
         impl Embedder for FakeEmbedder {
@@ -1418,13 +1397,10 @@ mod tests {
         }
 
         #[test]
-        fn semantic_search_falls_back_to_fts_without_a_bridge() {
+        fn semantic_search_falls_back_to_fts_without_a_source() {
             let (tmp, state) = make_state();
-            // An empty directory: nothing listens there.
-            let nowhere = tempfile::tempdir().unwrap();
-            let endpoint = sapphire_ipc::Endpoint::in_dir("bridge", nowhere.path().to_path_buf());
 
-            state.load_embedder_at(Some(endpoint)).unwrap();
+            state.load_embedder().unwrap();
 
             assert!(state.embedder().is_none());
             let hits = state
@@ -1504,9 +1480,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn sync_and_embed_without_a_bridge_still_syncs() {
+        async fn sync_and_embed_without_a_source_still_syncs() {
             let (tmp, state) = make_state();
-            // No bridge can be asked here, so make sure none is: `VectorDb::None`.
             state.set_vector_db(VectorDb::None);
             fs::write(tmp.path().join("cherry.md"), "cherry").unwrap();
 
@@ -1516,48 +1491,30 @@ mod tests {
             assert_eq!(embedded, 0);
         }
 
-        fn other_3d() -> sapphire_bridge_api::EmbedInfoResult {
-            sapphire_bridge_api::EmbedInfoResult {
-                enabled: true,
-                model: Some(EmbedModelInfo {
-                    model: "other-3d".into(),
-                    dimension: 3,
-                    template_version: 0,
-                    revision: None,
-                    max_tokens: None,
-                    images: false,
-                }),
-                ..Default::default()
-            }
-        }
-
         #[tokio::test(flavor = "multi_thread")]
-        async fn a_refresh_follows_the_bridge_to_another_model_and_off() {
-            use crate::bridge_embedder::testing::FakeBridge;
-
+        async fn a_refresh_follows_the_source_to_another_model_and_off() {
             let (_tmp, state) = make_state();
-            let dir = tempfile::tempdir().unwrap();
-            let bridge = FakeBridge::enabled(dir.path());
-            let endpoint = Some(bridge.endpoint.clone());
+            let provider = FakeProvider::new("fake-2d", 2);
+            state.set_embed_source(provider.source());
 
-            state.refresh_embedder_at(endpoint.clone()).await.unwrap();
+            state.refresh_embedder().await.unwrap();
             assert_eq!(state.embed_pending(|_, _| {}).unwrap(), 2);
             assert_eq!(state.db_info().unwrap().embedding_dim, 2);
 
             // The same model again: nothing is dropped.
-            state.refresh_embedder_at(endpoint.clone()).await.unwrap();
+            state.refresh_embedder().await.unwrap();
             assert_eq!(state.db_info().unwrap().vector_count, 2);
 
             // Another model: the store follows, and the documents are pending again.
-            bridge.set_info(other_3d());
-            state.refresh_embedder_at(endpoint.clone()).await.unwrap();
+            provider.set(Some(model_info("other-3d", 3)));
+            state.refresh_embedder().await.unwrap();
             let info = state.db_info().unwrap();
             assert_eq!((info.embedding_dim, info.vector_count), (3, 0));
             assert_eq!(state.embed_pending(|_, _| {}).unwrap(), 2);
 
             // Switched off: no embedder, and semantic search is FTS.
-            bridge.set_info(Default::default());
-            state.refresh_embedder_at(endpoint).await.unwrap();
+            provider.set(None);
+            state.refresh_embedder().await.unwrap();
             assert!(state.embedder().is_none());
             let hits = state
                 .retrieve_files(&params("banana"), &HybridConfig::default())
@@ -1567,19 +1524,14 @@ mod tests {
 
         #[tokio::test(flavor = "multi_thread")]
         async fn a_query_against_a_switched_model_falls_back_to_fts() {
-            use crate::bridge_embedder::testing::FakeBridge;
-
             let (_tmp, state) = make_state();
-            let dir = tempfile::tempdir().unwrap();
-            let bridge = FakeBridge::enabled(dir.path());
-            state
-                .refresh_embedder_at(Some(bridge.endpoint.clone()))
-                .await
-                .unwrap();
+            let provider = FakeProvider::new("fake-2d", 2);
+            state.set_embed_source(provider.source());
+            state.refresh_embedder().await.unwrap();
             state.embed_pending(|_, _| {}).unwrap();
 
-            // The bridge switched, and this state has not refreshed yet.
-            bridge.set_info(other_3d());
+            // The model switched, and this state has not refreshed yet.
+            provider.set(Some(model_info("other-3d", 3)));
             for mode in [SearchMode::Semantic, SearchMode::Hybrid] {
                 let hits = state
                     .retrieve_files(
@@ -1679,7 +1631,7 @@ mod tests {
             );
         }
 
-        /// Fails every call, like a bridge whose provider is down.
+        /// Fails every call, like a provider that is down.
         struct BrokenEmbedder;
         impl Embedder for BrokenEmbedder {
             fn embed_texts(&self, _: &[&str]) -> sapphire_retrieve::Result<Vec<Vec<f32>>> {

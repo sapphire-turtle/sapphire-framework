@@ -15,7 +15,7 @@ use common::LoopbackNetwork;
 use common::{NODE_A, NODE_B};
 use sapphire_backend::protocol as proto;
 use sapphire_bridge_api::EmbedModelInfo;
-use sapphire_framework_bridge::EmbedProvider;
+use sapphire_framework_server::EmbedProvider;
 
 /// A 3-dimensional model that counts the texts it embeds.
 struct CountingProvider(AtomicUsize);
@@ -113,6 +113,14 @@ async fn the_author_embeds_and_the_other_device_reads_the_vector() {
     let (pa, pb) = (counting(), counting());
     let a = common::start_host_embedding(&net, NODE_A, "a", 0, pa.clone()).await;
     let b = common::start_host_embedding(&net, NODE_B, "b", 0, pb.clone()).await;
+    // The server answers for its own embedder, with no bridge asked.
+    let info: proto::EmbedInfoResult = a
+        .client
+        .call(proto::EMBED_INFO, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(info.enabled);
+    assert_eq!(info.model.unwrap().model, "fake-3d");
     common::introduce_all(&[&a, &b]);
     common::enable_sync(&a).await;
     common::enable_sync(&b).await;

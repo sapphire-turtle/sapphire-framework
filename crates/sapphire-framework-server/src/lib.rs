@@ -47,6 +47,7 @@ mod config;
 mod config_methods;
 mod current;
 pub mod devices;
+mod embedder;
 mod error;
 mod events;
 #[cfg(feature = "metrics")]
@@ -77,6 +78,7 @@ pub use config::{
     HttpConfig, HttpMcpConfig, HttpMetricsConfig, SERVER_CONFIG_FILE, ServerConfig, UpdateConfig,
 };
 pub use current::Current;
+pub use embedder::{EmbedConfig, EmbedFactory};
 pub use error::{Error, Result};
 pub use events::subscribe_method;
 pub use fs_methods::{LOCAL_PRINCIPAL, OWN_FOLDER, SapphireApp, actor_for};
@@ -88,6 +90,7 @@ pub use sapphire_framework_settings::{
     Apply, FieldError, Kind, Process, Scope, SettingDef, Staged, Value,
 };
 pub use sapphire_framework_update::{ReleaseSource, UpdateArgs};
+pub use sapphire_workspace::EmbedProvider;
 pub use selection::{SELECTION_FILE, Selection, SelectionFile};
 pub use settings::{AppFiles, AppSettings, FromValue, HttpEndpoint, Settings};
 pub use sync::{BackfillTiming, Node, SyncRuntime, SyncStatus, sync_router};
@@ -126,6 +129,11 @@ pub struct AppServer {
     /// Where the application's releases are published: what the server looks for newer
     /// ones in, and what `update` installs from.
     releases: Option<ReleaseSource>,
+    /// Builds the embedding provider from `embed.*`; `None` is an application that does not
+    /// embed.
+    embed_factory: Option<EmbedFactory>,
+    /// A provider given rather than built from the settings.
+    embed_provider: Option<Arc<dyn EmbedProvider>>,
     /// Whether `run` stops on SIGTERM and ctrl-c. Off where the server is not the process's
     /// own (a phone app hosting it in-process).
     signals: bool,
@@ -256,6 +264,8 @@ impl AppServer {
             app_api: None,
             config: None,
             settings: None,
+            embed_factory: None,
+            embed_provider: None,
             releases: None,
             signals: true,
             #[cfg(feature = "p2p")]
@@ -478,6 +488,21 @@ impl AppServer {
         self.sync_on(Arc::new(node))
     }
 
+    /// Embed with the provider `factory` builds from the `embed.*` settings, rebuilt when
+    /// they change (#442). Without it, or a fixed [`embed_provider`](Self::embed_provider),
+    /// the application does not embed and searches its full text only.
+    pub fn embed_factory(mut self, factory: EmbedFactory) -> AppServer {
+        self.embed_factory = Some(factory);
+        self
+    }
+
+    /// Embed with this provider, whatever the settings say: for tests, and for an
+    /// application that manages its own model.
+    pub fn embed_provider(mut self, provider: Arc<dyn EmbedProvider>) -> AppServer {
+        self.embed_provider = Some(provider);
+        self
+    }
+
     /// Reach the bridge with `connector` for the relayed `bridge.*`, `embed.*` and
     /// `config.*` methods, rather than at the host's standard
     /// endpoint.
@@ -631,6 +656,8 @@ impl AppServer {
             app_api,
             config,
             settings,
+            embed_factory,
+            embed_provider,
             releases,
             signals,
             #[cfg(feature = "p2p")]
@@ -651,12 +678,6 @@ impl AppServer {
         // Only the HTTP routes check a key.
         #[cfg(not(feature = "http"))]
         let _ = key_profiles;
-        // Bound here rather than by the builder, which is not async: a server of a restart
-        // binds its own, the last one's having closed with it.
-        #[cfg(feature = "p2p")]
-        if let Some(transport) = &p2p {
-            transport.bind().await?;
-        }
         // Without the exporter nothing scrapes, so there is nothing to call them from.
         #[cfg(not(feature = "metrics"))]
         let _ = metrics_collectors;
@@ -682,6 +703,17 @@ impl AppServer {
             }
             None => None,
         };
+        // Bound here rather than by the builder, which is not async: a server of a restart
+        // binds its own, the last one's having closed with it, and so takes the `[net]` of
+        // its start.
+        #[cfg(feature = "p2p")]
+        if let Some(transport) = &p2p {
+            let (net, announced) = match &settings {
+                Some(settings) => settings.net_configs()?,
+                None => Default::default(),
+            };
+            transport.bind(&net, announced.as_ref()).await?;
+        }
         let config = match (config, &settings) {
             (Some(config), _) => config,
             (None, Some(settings)) => ServerConfig::from_settings(settings)?,
@@ -735,6 +767,15 @@ impl AppServer {
             runtime.set_settings(settings.clone());
         }
         let current = Arc::new(current);
+        // Before anything opens a workspace: the host gives each one this source.
+        let embedding = Arc::new(embedder::Embedding::new(
+            ctx,
+            embed_factory,
+            embed_provider,
+            settings.clone(),
+        ));
+        host.set_embed_source(embedding.source());
+        embedding.reload();
         // Back to the workspace this host had, before the first client can ask for it.
         let restoring = current.restore().await;
 
@@ -756,8 +797,17 @@ impl AppServer {
             router = sync_router(Arc::clone(&current), router);
             router = devices::device_router(Arc::clone(&current), router);
         }
-        // The bridge's client-facing methods, until the embedder and its pages move into
-        // the app server (#442). Like `sync_router`, under the application's own methods.
+        router = router.method(proto::EMBED_INFO, {
+            let embedding = Arc::clone(&embedding);
+            move |_| {
+                let info = embedding.info();
+                async move {
+                    serde_json::to_value(info)
+                        .map_err(|e| sapphire_ipc::RpcError::internal(e.to_string()))
+                }
+            }
+        });
+        // The bridge's client-facing methods, until its pages move into the app server (#442). Like `sync_router`, under the application's own methods.
         let link = relay::BridgeLink::own(
             bridge_connector.unwrap_or_else(|| BridgeConnector::standard(ctx.app_name, version)),
         );
@@ -942,6 +992,15 @@ impl AppServer {
         // leave tasks running for a server that never served. All of them are allowed to
         // fail: only sync stops when they do, and the app server keeps serving files
         // (spec §10). They are aborted with the server.
+        // The embedder follows its settings, and re-embeds under a new model at once.
+        let embed_task = tokio::spawn({
+            let (embedding, host, sync) = (Arc::clone(&embedding), Arc::clone(&host), sync.clone());
+            embedding.watch(move || {
+                if let (Some(runtime), Some(root)) = (&sync, host.root()) {
+                    runtime.request_embed(&root);
+                }
+            })
+        });
         let sync_tasks = match &sync {
             Some(runtime) => {
                 let driver = Arc::clone(runtime);
@@ -1038,6 +1097,9 @@ impl AppServer {
                 let _ = task.await;
             }
         }
+        // Before the runtime's background work, which it starts more of.
+        embed_task.abort();
+        let _ = embed_task.await;
         if let Some(tasks) = sync_tasks {
             // Each loop pins the sync runtime, and with it the replica stores. An aborted task
             // is only dropped once its current poll returns — which, mid-scan, can take a

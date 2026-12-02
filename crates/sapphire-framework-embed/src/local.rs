@@ -6,8 +6,8 @@
 //! resized to at most `max_tokens` tokens and takes the text's place in the same template.
 //! The vision tower loads with the first image.
 //!
-//! The files are fetched through hf-hub into an explicit cache directory, never `HF_HOME` or
-//! the working directory. The weights are memory-mapped and converted one tensor at a time
+//! The files are fetched through hf-hub into an explicit cache directory, never the working
+//! directory. The weights are memory-mapped and converted one tensor at a time
 //! to the device's [`QType`], so the resident size is the quantized one.
 
 use std::path::{Path, PathBuf};

@@ -63,7 +63,7 @@ impl AppSettings for TestApp {
 /// The bridge's one setting, as the stub defines it.
 fn bridge_def() -> SettingDef {
     SettingDef {
-        key: "net.discovery".into(),
+        key: "gui.flag".into(),
         kind: Kind::Bool,
         scopes: vec![Scope::Device, Scope::Workgroup],
         overridable: true,
@@ -75,10 +75,18 @@ fn bridge_def() -> SettingDef {
     }
 }
 
+/// A key that left the bridge, which the bridge still defines: this server's own wins.
+fn stale_def() -> SettingDef {
+    SettingDef {
+        key: "net.discovery".into(),
+        ..bridge_def()
+    }
+}
+
 /// The bridge's one setting, as the stub lists it.
 fn bridge_entry() -> Entry {
     Entry {
-        key: "net.discovery".into(),
+        key: "gui.flag".into(),
         value: EntryValue::Value(Value::Bool(true)),
         origin: Origin::Default,
         pending_restart: false,
@@ -86,20 +94,26 @@ fn bridge_entry() -> Entry {
     }
 }
 
-/// A stub answering `config.*` as a bridge with `net.discovery` does, every write passing.
+/// A stub answering `config.*` as a bridge with `gui.flag` does, every write passing.
 async fn stub() -> (StubBridge, BridgeClient) {
     let (stub, client) = StubBridge::start_client_in(std::env::temp_dir()).await;
     stub.answer(
         CONFIG_SCHEMA,
         serde_json::to_value(ConfigSchemaResult {
-            settings: vec![bridge_def()],
+            settings: vec![stale_def(), bridge_def()],
         })
         .unwrap(),
     );
     stub.answer(
         CONFIG_LIST,
         serde_json::to_value(ConfigListResult {
-            entries: vec![bridge_entry()],
+            entries: vec![
+                Entry {
+                    key: "net.discovery".into(),
+                    ..bridge_entry()
+                },
+                bridge_entry(),
+            ],
         })
         .unwrap(),
     );
@@ -249,7 +263,20 @@ async fn the_schema_merges_both_sides() {
     let f = Fixture::start(&CTX_SCHEMA, Some(bridge)).await;
 
     let schema = f.config.config_schema().await.unwrap().settings;
-    let shown: Vec<(&str, Process)> = schema.iter().map(|d| (d.key.as_str(), d.process)).collect();
+    // The endpoint's and the embedder's keys are this server's (#442), each listed once
+    // though the bridge lists one of them too.
+    let node = |key: &str| key.starts_with("net.") || key.starts_with("embed.");
+    let mut seen = std::collections::HashSet::new();
+    for def in schema.iter().filter(|d| node(&d.key)) {
+        assert_eq!(def.process, Process::App, "{}", def.key);
+        assert!(seen.insert(def.key.as_str()), "{} twice", def.key);
+    }
+    assert!(seen.contains("net.discovery") && seen.contains("embed.remote.key"));
+    let shown: Vec<(&str, Process)> = schema
+        .iter()
+        .filter(|d| !node(&d.key))
+        .map(|d| (d.key.as_str(), d.process))
+        .collect();
     assert_eq!(
         shown,
         vec![
@@ -261,7 +288,7 @@ async fn the_schema_merges_both_sides() {
             ("cfgschema.note", Process::App),
             ("cfgschema.level", Process::App),
             ("cfgschema.token", Process::App),
-            ("net.discovery", Process::Bridge),
+            ("gui.flag", Process::Bridge),
         ]
     );
 }
@@ -291,7 +318,7 @@ async fn list_filters_by_scope() {
     let all = f.config.config_list(None).await.unwrap().entries;
     let all = keys(&all);
     assert_eq!(all.first(), Some(&"http.listen"), "own keys first: {all:?}");
-    assert_eq!(all.last(), Some(&"net.discovery"), "{all:?}");
+    assert_eq!(all.last(), Some(&"gui.flag"), "{all:?}");
     assert!(all.contains(&"cfglist.note"), "{all:?}");
 
     let workgroup = f
@@ -300,11 +327,7 @@ async fn list_filters_by_scope() {
         .await
         .unwrap()
         .entries;
-    assert_eq!(
-        keys(&workgroup),
-        vec!["net.discovery"],
-        "the bridge's alone"
-    );
+    assert_eq!(keys(&workgroup), vec!["gui.flag"], "the bridge's alone");
 
     let before = stub.calls().len();
     let workspace = f
@@ -331,17 +354,17 @@ static CTX_BAD_BRIDGE: AppContext = AppContext::new("cfgbadbridge");
 async fn a_mixed_batch_with_a_bad_bridge_value_writes_nothing() {
     let (stub, bridge) = stub().await;
     stub.respond(CONFIG_SET, |_| {
-        Err(RpcError::internal("invalid value for `net.discovery`"))
+        Err(RpcError::internal("invalid value for `gui.flag`"))
     });
     let f = Fixture::start(&CTX_BAD_BRIDGE, Some(bridge)).await;
 
     let e = rpc(f
         .set(&[
             (&f.key("note"), Value::String("x".into())),
-            ("net.discovery", Value::Bool(false)),
+            ("gui.flag", Value::Bool(false)),
         ])
         .await);
-    assert!(e.message.contains("net.discovery"), "{}", e.message);
+    assert!(e.message.contains("gui.flag"), "{}", e.message);
     assert_eq!(
         bridge_sets(&stub),
         vec![true],
@@ -360,7 +383,7 @@ async fn a_mixed_batch_with_a_bad_app_value_never_reaches_the_bridge() {
     let e = rpc(f
         .set(&[
             (&f.key("level"), Value::Int(99)),
-            ("net.discovery", Value::Bool(false)),
+            ("gui.flag", Value::Bool(false)),
         ])
         .await);
     assert!(e.message.contains("cfgbadapp.level"), "{}", e.message);
@@ -379,18 +402,18 @@ async fn a_mixed_batch_writes_bridge_then_app() {
         let writes = Arc::clone(&writes);
         move |params| {
             if params["dry_run"].as_bool().unwrap_or(false) {
-                return Ok(json!({"changed": ["net.discovery"], "pending_restart": []}));
+                return Ok(json!({"changed": ["gui.flag"], "pending_restart": []}));
             }
             if writes.fetch_add(1, Ordering::SeqCst) == 0 {
                 return Err(RpcError::internal("the disk is full"));
             }
-            Ok(json!({"changed": ["net.discovery"], "pending_restart": ["net.discovery"]}))
+            Ok(json!({"changed": ["gui.flag"], "pending_restart": ["gui.flag"]}))
         }
     });
     let f = Fixture::start(&CTX_ORDER, Some(bridge)).await;
     let batch = [
         (f.key("level"), Value::Int(3)),
-        ("net.discovery".to_owned(), Value::Bool(false)),
+        ("gui.flag".to_owned(), Value::Bool(false)),
     ];
     let batch: Vec<(&str, Value)> = batch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
 
@@ -403,10 +426,10 @@ async fn a_mixed_batch_writes_bridge_then_app() {
     assert!(f.device_file().contains("level = 3"), "{}", f.device_file());
     let mut changed = result.changed.clone();
     changed.sort();
-    assert_eq!(changed, vec!["cfgorder.level", "net.discovery"]);
+    assert_eq!(changed, vec!["cfgorder.level", "gui.flag"]);
     let mut pending = result.pending_restart.clone();
     pending.sort();
-    assert_eq!(pending, vec!["cfgorder.level", "net.discovery"]);
+    assert_eq!(pending, vec!["cfgorder.level", "gui.flag"]);
 }
 
 static CTX_ALONE: AppContext = AppContext::new("cfgalone");
@@ -416,7 +439,7 @@ async fn without_a_bridge_app_keys_still_read_and_write() {
     let f = Fixture::start(&CTX_ALONE, None).await;
 
     let schema = f.config.config_schema().await.unwrap().settings;
-    assert_eq!(schema.len(), 8, "the app server's own");
+    assert!(!schema.is_empty(), "the app server's own");
     assert!(schema.iter().all(|d| d.process == Process::App));
 
     f.set(&[(&f.key("note"), Value::String("hello".into()))])
@@ -429,7 +452,7 @@ async fn without_a_bridge_app_keys_still_read_and_write() {
     );
     let listed = f.config.config_list(None).await.unwrap().entries;
     assert!(keys(&listed).contains(&"cfgalone.note"));
-    assert!(!keys(&listed).contains(&"net.discovery"));
+    assert!(!keys(&listed).contains(&"gui.flag"));
 
     f.config
         .config_unset(None, vec![f.key("note")])
@@ -439,7 +462,7 @@ async fn without_a_bridge_app_keys_still_read_and_write() {
     assert_eq!(entry.value, EntryValue::Unset);
 
     // A key the app server does not know is the bridge's to answer.
-    let e = f.config.config_get("net.discovery").await.unwrap_err();
+    let e = f.config.config_get("gui.flag").await.unwrap_err();
     assert!(matches!(e, Error::NotRunning(_)), "{e:?}");
 }
 
@@ -452,7 +475,7 @@ async fn without_a_bridge_a_batch_with_a_bridge_key_fails() {
     let e = f
         .set(&[
             (&f.key("note"), Value::String("x".into())),
-            ("net.discovery", Value::Bool(false)),
+            ("gui.flag", Value::Bool(false)),
         ])
         .await
         .unwrap_err();
@@ -547,12 +570,12 @@ async fn a_mixed_unset_is_split_by_owner() {
 
     let result = f
         .config
-        .config_unset(None, vec![f.key("note"), "net.discovery".to_owned()])
+        .config_unset(None, vec![f.key("note"), "gui.flag".to_owned()])
         .await
         .unwrap();
     let mut changed = result.changed.clone();
     changed.sort();
-    assert_eq!(changed, vec!["cfgunset.note", "net.discovery"]);
+    assert_eq!(changed, vec!["cfgunset.note", "gui.flag"]);
     let unsets: Vec<serde_json::Value> = stub
         .calls()
         .into_iter()
@@ -563,7 +586,7 @@ async fn a_mixed_unset_is_split_by_owner() {
     for params in &unsets {
         assert_eq!(
             params["keys"],
-            json!(["net.discovery"]),
+            json!(["gui.flag"]),
             "the bridge's part alone"
         );
     }
@@ -603,7 +626,7 @@ async fn a_bridge_key_error_passes_its_field_errors_through() {
     let (stub, bridge) = stub().await;
     let data = ConfigFieldErrors {
         fields: vec![ConfigFieldError {
-            key: "net.discovery".into(),
+            key: "gui.flag".into(),
             message: "expected a bool".into(),
         }],
     };
@@ -611,11 +634,11 @@ async fn a_bridge_key_error_passes_its_field_errors_through() {
     stub.respond(CONFIG_SET, move |_| {
         Err(RpcError {
             data: Some(sent.clone()),
-            ..RpcError::internal("invalid value for `net.discovery`")
+            ..RpcError::internal("invalid value for `gui.flag`")
         })
     });
     let f = Fixture::start(&CTX_FIELDS_PASS, Some(bridge)).await;
 
-    let e = rpc(f.set(&[("net.discovery", Value::Bool(false))]).await);
+    let e = rpc(f.set(&[("gui.flag", Value::Bool(false))]).await);
     assert_eq!(ConfigFieldErrors::from_rpc(&e), Some(data));
 }

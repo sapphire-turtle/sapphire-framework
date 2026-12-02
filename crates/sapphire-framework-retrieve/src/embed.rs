@@ -4,7 +4,7 @@
 //! semantic similarity search.
 //! This crate only defines the [`Embedder`] trait; the providers (local
 //! inference and OpenAI-compatible REST) live in the bridge's embedding
-//! component (`sapphire-framework-bridge-embed`).
+//! component (`sapphire-framework-embed`).
 
 use crate::error::Result;
 

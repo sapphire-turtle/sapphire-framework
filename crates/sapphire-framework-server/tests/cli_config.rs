@@ -155,7 +155,7 @@ impl Host {
         loop {
             let list = self.cli(&["config", "list"], None).await;
             assert_ok(&list);
-            if list.out.contains("net.") {
+            if list.out.contains("gui.") {
                 return list;
             }
             assert!(tokio::time::Instant::now() < deadline, "{list:?}");
@@ -232,11 +232,13 @@ async fn config_set_and_get_through_the_server() {
     assert_eq!(get.out.trim(), "sapphire-servertest.greeting = <unset>");
 
     // With no bridge running, a key nobody here knows may be the bridge's.
-    let get = host.cli(&["config", "get", "net.discovery"], None).await;
+    let get = host
+        .cli(&["config", "get", "gui.theme.contrast"], None)
+        .await;
     assert_eq!(get.code, 1, "{get:?}");
     assert!(
         get.err.contains(
-            "unknown setting net.discovery (or sapphire-bridge, which may know it, is not running)"
+            "unknown setting gui.theme.contrast (or sapphire-bridge, which may know it, is not running)"
         ),
         "{get:?}"
     );
@@ -301,13 +303,13 @@ async fn config_list_shows_both_sides() {
     assert!(list.out.contains("http.mcp.enabled = true"), "{list:?}");
     assert!(!list.out.contains("not shown"), "{list:?}");
 
-    // A bridge key goes to the bridge, and the restarts pending are named per process.
+    // A bridge key goes to the bridge; the server's own pending restart is named.
     let set = host
-        .cli(&["config", "set", "net.discovery=false"], None)
+        .cli(&["config", "set", "gui.theme.contrast=high"], None)
         .await;
     assert_ok(&set);
     assert!(
-        set.out.contains("restart required: sapphire-bridge"),
+        !set.out.contains("restart required: sapphire-bridge"),
         "{set:?}"
     );
     assert!(
@@ -315,10 +317,12 @@ async fn config_list_shows_both_sides() {
             .contains("restart required: sapphire-servertest server"),
         "http.mcp.enabled still waits: {set:?}"
     );
-    let get = host.cli(&["config", "get", "net.discovery"], None).await;
+    let get = host
+        .cli(&["config", "get", "gui.theme.contrast"], None)
+        .await;
     assert_eq!(
         get.out.lines().next(),
-        Some("net.discovery = false"),
+        Some("gui.theme.contrast = high"),
         "{get:?}"
     );
 }
@@ -424,12 +428,12 @@ async fn offline_config_migrates_server_toml() {
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_a_bridge_key_is_refused() {
     let host = Host::new();
-    let expected = "the sapphire-servertest server is not running; start it, or use sapphire-bridge config for net.discovery";
+    let expected = "the sapphire-servertest server is not running; start it, or use sapphire-bridge config for gui.theme.contrast";
 
     for args in [
-        &["config", "set", "net.discovery=false"][..],
-        &["config", "get", "net.discovery"][..],
-        &["config", "unset", "net.discovery"][..],
+        &["config", "set", "gui.theme.contrast=high"][..],
+        &["config", "get", "gui.theme.contrast"][..],
+        &["config", "unset", "gui.theme.contrast"][..],
     ] {
         let run = host.cli(args, None).await;
         assert_eq!(run.code, 1, "{args:?}: {run:?}");
@@ -559,13 +563,14 @@ async fn a_secret_comes_from_stdin_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn config_restart_restarts_the_bridge_then_the_app_server() {
+async fn the_endpoints_settings_are_the_app_servers_and_restart_it_alone() {
     let host = Host::new();
     let _bridge = host.bridge().await;
     let mut server = host.serve().await;
     host.list_with_bridge().await;
 
-    // One batch, a key of each process: both wait, and both restart, the bridge first.
+    // `net.*` is this server's since its endpoint is (#442): the bridge, which still lists
+    // keys of those names, is neither asked nor restarted.
     let set = host
         .cli(
             &[
@@ -579,16 +584,20 @@ async fn config_restart_restarts_the_bridge_then_the_app_server() {
         )
         .await;
     assert_ok(&set);
-    let bridge = set.out.find("sapphire-bridge restarted");
-    let app = set.out.find("the sapphire-servertest server restarted");
     assert!(
-        bridge.is_some() && app.is_some() && bridge < app,
-        "the bridge restarts before the server: {set:?}"
+        set.out.contains("the sapphire-servertest server restarted"),
+        "{set:?}"
     );
+    assert!(!set.out.contains("sapphire-bridge restarted"), "{set:?}");
     assert!(!set.out.contains("restart required"), "{set:?}");
 
     assert!(server.try_wait().unwrap().is_none(), "the server exited");
     let list = host.list_with_bridge().await;
+    assert_eq!(
+        list.out.matches("net.discovery = ").count(),
+        1,
+        "listed once, not once per process: {list:?}"
+    );
     assert!(list.out.contains("net.discovery = false"), "{list:?}");
     assert!(list.out.contains("http.mcp.enabled = true"), "{list:?}");
     assert!(!list.out.contains("restart required"), "{list:?}");

@@ -1,9 +1,8 @@
-//! Text embedding for the sapphire bridge, the per-host daemon.
+//! Text and image embedding for app servers.
 //!
-//! This is the bridge's embedding component, shipped with the framework so that apps which
-//! embed the bridge in-process (mobile) can use it too. The daemon library
-//! (`sapphire-framework-bridge`) does not depend on it: it defines an `EmbedProvider` hook,
-//! and the host (the bridge binary, or an embedding app) implements it with [`EmbedService`].
+//! The server library (`sapphire-framework-server`) does not depend on this: it defines an
+//! `EmbedProvider` hook, and an application that embeds passes it `factory::factory()`
+//! (feature `factory`), which implements the hook with [`EmbedService`].
 //!
 //! - [`template`]: the prompt template, token truncation and MRL helpers (pure).
 //! - [`rest`]: an OpenAI-compatible `/v1/embeddings` provider.

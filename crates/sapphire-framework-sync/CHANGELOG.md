@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.30.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-sync-v0.29.2...sapphire-framework-sync-v0.30.0) - 2026-12-03
+
+### Added
+
+- the protocol prefix and the device ledger's home in the workspace ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+
 ## [0.22.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-sync-v0.21.0...sapphire-framework-sync-v0.22.0) - 2026-10-25
 
 ### Added

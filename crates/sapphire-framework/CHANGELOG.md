@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.30.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-v0.29.2...sapphire-framework-v0.30.0) - 2026-12-03
+
+### Added
+
+- [**breaking**] nothing the apps use reaches the bridge any more ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+- *(gui)* [**breaking**] the window talks to its app server alone ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+- *(server)* [**breaking**] the app server embeds, and owns net.* and embed.* ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+- *(server)* [**breaking**] the app server is the sync node ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+
+### Other
+
+- native takes p2p, and no longer the bridge ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+
 ## [0.29.2](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-v0.29.1...sapphire-framework-v0.29.2) - 2026-11-21
 
 ### Other

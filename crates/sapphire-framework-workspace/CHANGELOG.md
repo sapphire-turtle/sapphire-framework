@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.30.0](https://github.com/sapphire-turtle/sapphire-framework/compare/v0.29.2...v0.30.0) - 2026-12-03
+
+### Added
+
+- *(server)* [**breaking**] the app server embeds, and owns net.* and embed.* ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+- the protocol prefix and the device ledger's home in the workspace ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+
 ## [0.29.2](https://github.com/sapphire-turtle/sapphire-framework/compare/v0.29.1...v0.29.2) - 2026-11-21
 
 ### Other

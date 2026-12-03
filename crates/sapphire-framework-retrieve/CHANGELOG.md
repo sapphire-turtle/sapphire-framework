@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.30.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-retrieve-v0.29.2...sapphire-framework-retrieve-v0.30.0) - 2026-12-03
+
+### Added
+
+- *(server)* [**breaking**] the app server embeds, and owns net.* and embed.* ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+
+### Other
+
+- *(deps)* take the open dependabot bumps together
+
 ## [0.23.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-retrieve-v0.22.0...sapphire-framework-retrieve-v0.23.0) - 2026-10-28
 
 ### Fixed

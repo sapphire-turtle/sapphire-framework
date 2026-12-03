@@ -17,8 +17,8 @@ iroh = ["dep:iroh"]
 test-util = []
 
 [dependencies]
-sapphire-registry = { package = "sapphire-framework-registry", version = "0.29.2", path = "../sapphire-framework-registry" }
-sapphire-framework-session = { version = "0.29.2", path = "../sapphire-framework-session" }
+sapphire-registry = { package = "sapphire-framework-registry", version = "0.30.0", path = "../sapphire-framework-registry" }
+sapphire-framework-session = { version = "0.30.0", path = "../sapphire-framework-session" }
 async-trait.workspace = true
 data-encoding = "2"
 getrandom.workspace = true

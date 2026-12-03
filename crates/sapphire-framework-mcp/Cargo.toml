@@ -9,10 +9,10 @@ keywords = ["mcp", "ai", "agent", "local-first"]
 categories = ["asynchronous"]
 
 [dependencies]
-sapphire-ipc = { package = "sapphire-framework-ipc", version = "0.29.2", path = "../sapphire-framework-ipc" }
-sapphire-server-api = { package = "sapphire-framework-server-api", version = "8.0.0", path = "../sapphire-framework-server-api" }
+sapphire-ipc = { package = "sapphire-framework-ipc", version = "0.30.0", path = "../sapphire-framework-ipc" }
+sapphire-server-api = { package = "sapphire-framework-server-api", version = "9.0.0", path = "../sapphire-framework-server-api" }
 # The key a `/mcp` request came with, which the `protect` layer puts in its extensions.
-sapphire-framework-keys = { version = "0.29.2", path = "../sapphire-framework-keys" }
+sapphire-framework-keys = { version = "0.30.0", path = "../sapphire-framework-keys" }
 axum.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
 schemars.workspace = true

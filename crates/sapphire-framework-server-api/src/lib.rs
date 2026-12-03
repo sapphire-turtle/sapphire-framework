@@ -480,7 +480,7 @@ mod tests {
             .dir,
             PathBuf::from("/x")
         );
-        assert_eq!(API_VERSION, 8, "the crate's major is the API version");
+        assert_eq!(API_VERSION, 9, "the crate's major is the API version");
     }
 
     #[test]

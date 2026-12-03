@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.30.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-gui-v0.29.2...sapphire-framework-gui-v0.30.0) - 2026-12-03
+
+### Added
+
+- *(gui)* [**breaking**] the window talks to its app server alone ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+- *(server)* [**breaking**] the app server embeds, and owns net.* and embed.* ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+- *(server)* [**breaking**] the app server is the sync node ([#442](https://github.com/sapphire-turtle/sapphire-framework/pull/442))
+
+### Other
+
+- *(gui)* stop the server over its endpoint, not by aborting its task
+
 ## [0.29.2](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-gui-v0.29.1...sapphire-framework-gui-v0.29.2) - 2026-11-21
 
 ### Fixed

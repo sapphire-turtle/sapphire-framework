@@ -81,6 +81,32 @@ async fn start_server(f: &Fixture) -> tokio::task::JoinHandle<()> {
     task
 }
 
+/// Stops the server the way its process does, over its own endpoint. Aborting the task would
+/// leave its connections' tasks serving, and on Windows their pipe instances keep the name, so
+/// neither the client nor a second server could tell it went.
+async fn stop_server(f: &Fixture, task: tokio::task::JoinHandle<()>) {
+    let info = sapphire_ipc::ClientInfo {
+        kind: "test".into(),
+        version: "0.0.0".into(),
+        api: sapphire_backend::protocol::API_VERSION,
+        app_api: None,
+        pid: std::process::id(),
+    };
+    let (conn, _) = sapphire_ipc::connect_or_absent(&f.endpoints.app, APP.app_name, info)
+        .await
+        .unwrap()
+        .expect("the server is listening");
+    let _: serde_json::Value = conn
+        .call(sapphire_ipc::SHUTDOWN_METHOD, serde_json::json!({}))
+        .await
+        .unwrap();
+    drop(conn);
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the server must stop")
+        .unwrap();
+}
+
 async fn wait<F, Fut>(mut check: F)
 where
     F: FnMut() -> Fut,
@@ -161,8 +187,7 @@ async fn a_server_that_stops_reads_absent_and_one_that_returns_reads_up() {
     let server = start_server(&f).await;
     let client = spawn(&f);
     wait(|| async { client.snapshot().server.up().is_some() }).await;
-    server.abort();
-    let _ = server.await;
+    stop_server(&f, server).await;
     wait(|| async { client.snapshot().server.up().is_none() }).await;
     let _server = start_server(&f).await;
     wait(|| async { client.snapshot().server.up().is_some() }).await;

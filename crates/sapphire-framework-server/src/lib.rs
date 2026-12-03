@@ -60,7 +60,6 @@ mod http;
 mod instrument;
 #[cfg(feature = "p2p")]
 mod p2p;
-mod relay;
 mod restart;
 mod selection;
 mod settings;
@@ -72,7 +71,7 @@ mod update;
 pub use command::{
     AppConfigCommand, AppScopeFlags, AppUpdateArgs, DeviceCommand, FrameworkCommand,
     LegacyExternalDevice, StatusReport, StatusRow, WorkspaceCommand, WorkspaceSyncCommand,
-    render_workspace, render_workspace_show, update_bridge,
+    render_workspace, update_bridge,
 };
 pub use config::{
     HttpConfig, HttpMcpConfig, HttpMetricsConfig, SERVER_CONFIG_FILE, ServerConfig, UpdateConfig,
@@ -84,7 +83,6 @@ pub use events::subscribe_method;
 pub use fs_methods::{LOCAL_PRINCIPAL, OWN_FOLDER, SapphireApp, actor_for};
 pub use handlers::workspace_router;
 pub use host::WorkspaceHost;
-pub use relay::BridgeConnector;
 pub use restart::serve_restarting;
 pub use sapphire_framework_settings::{
     Apply, FieldError, Kind, Process, Scope, SettingDef, Staged, Value,
@@ -112,9 +110,6 @@ pub struct AppServer {
     selection_file: Option<PathBuf>,
     host: Arc<WorkspaceHost>,
     sync: Option<Arc<SyncRuntime>>,
-    /// How the relay reaches the bridge when there is no sync runtime to share; `None` is
-    /// the host's own bridge.
-    bridge_connector: Option<BridgeConnector>,
     extend: Option<Box<dyn FnOnce(Router) -> Router + Send>>,
     /// The application's own status rows, shown after the framework's in `status` and in
     /// the `server.info` report.
@@ -258,7 +253,6 @@ impl AppServer {
             selection_file: None,
             host: Arc::new(WorkspaceHost::new(ctx)),
             sync: None,
-            bridge_connector: None,
             extend: None,
             status_rows: None,
             app_api: None,
@@ -503,17 +497,6 @@ impl AppServer {
         self
     }
 
-    /// Reach the bridge with `connector` for the relayed `bridge.*`, `embed.*` and
-    /// `config.*` methods, rather than at the host's standard
-    /// endpoint.
-    ///
-    /// The connection is made on the first relayed call, and made again on the next call
-    /// after it drops.
-    pub fn bridge_connector(mut self, connector: BridgeConnector) -> AppServer {
-        self.bridge_connector = Some(connector);
-        self
-    }
-
     /// The application's own rows for the status report: shown after the framework's
     /// `running` / `version` / `pid` / `managed_by` lines.
     ///
@@ -650,7 +633,6 @@ impl AppServer {
             selection_file,
             host,
             sync,
-            bridge_connector,
             extend,
             status_rows,
             app_api,
@@ -807,18 +789,11 @@ impl AppServer {
                 }
             }
         });
-        // The bridge's client-facing methods, until its pages move into the app server (#442). Like `sync_router`, under the application's own methods.
-        let link = relay::BridgeLink::own(
-            bridge_connector.unwrap_or_else(|| BridgeConnector::standard(ctx.app_name, version)),
-        );
-        let relay = Arc::new(relay::Relay::new(link));
-        router = Arc::clone(&relay).routes(router);
-        // `config.*`: this server's settings merged with the bridge's. Without settings of
-        // its own, the bridge's alone, relayed.
-        router = match settings {
-            Some(settings) => config_methods::routes(router, settings, relay),
-            None => relay.routes_for(router, sapphire_bridge_api::ANSWERED_BY_APP_SERVER),
-        };
+        // `config.*`: this server's settings, the bridge's among them since they moved
+        // here (#442).
+        if let Some(settings) = settings {
+            router = config_methods::routes(router, settings);
+        }
         // `server.info` answers the typed [`StatusReport`] — the same shape the CLI's
         // `status` renders — so the CLI and a future GUI read one record. The rows come
         // from the application's builder, called once per report.

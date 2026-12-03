@@ -16,17 +16,12 @@ use corundum_framework_gui::settings::{ListItem, SettingsLayout};
 use corundum_framework_gui::theme::ThemeSettings;
 use corundum_framework_gui::tr;
 
-use crate::bridge_window::{BridgePage, LogsView, StatusView};
-use crate::client::BridgePages;
-use crate::views::appearance::{
-    AppearanceCtx, AppearancePage, bridge_down, language_settings, old_bridge, theme_settings,
-};
-use crate::views::bridge_summary::{BridgeSummary, spawn_detached};
+use crate::views::appearance::{AppearanceCtx, AppearancePage, language_settings, theme_settings};
 use crate::views::config::model::{Drafts, PageSpec, Placement, pages, pending_restarts};
 use crate::views::config::{ConfigPage, RestartBanner};
 use crate::views::{
-    ApiKeysView, DeviceList, EmbeddingView, ServiceStatusBanner, ViewCtx, WorkgroupView,
-    WorkspacePicker, error_text_line, unavailable,
+    ApiKeysView, DeviceList, EmbeddingView, ServiceStatusBanner, ViewCtx, WorkspacePicker,
+    error_text_line, unavailable,
 };
 
 /// A page the app adds to [`Settings`], under its own heading: corundum-framework-gui's.
@@ -37,24 +32,25 @@ pub use corundum_framework_gui::settings::SettingsSection;
 enum Screen {
     Workspaces,
     Devices,
-    Workgroup,
+    Network,
     ApiKeys,
     Embedding,
-    /// The summary that links to Sapphire Bridge's window ([`BridgePages::Linked`]).
-    Bridge,
 }
 
 /// The sync pages and the ids of the messages naming them in the list.
 const SYNC_SCREENS: [(Screen, &str); 5] = [
     (Screen::Workspaces, "sapphire-settings-workspace"),
     (Screen::Devices, "sapphire-settings-devices"),
-    (Screen::Workgroup, "sapphire-settings-workgroup"),
+    (Screen::Network, "sapphire-settings-network"),
     (Screen::ApiKeys, "sapphire-settings-api-keys"),
     (Screen::Embedding, "sapphire-settings-embedding"),
 ];
 
-/// The screen a settings section of the same name joins, below its own content.
-const JOINED_SCREEN: (Screen, &str) = (Screen::Embedding, "Embedding");
+/// The screens a settings section of the same name joins, below their own content.
+const JOINED_SCREENS: [(Screen, &str); 2] = [
+    (Screen::Network, "Network"),
+    (Screen::Embedding, "Embedding"),
+];
 
 /// The settings section the Appearance page draws itself, with the theme widget.
 const APPEARANCE: &str = "Appearance";
@@ -68,8 +64,6 @@ enum Page {
     /// The settings page of this schema section.
     Config(String),
     About,
-    /// A page only the bridge's window has: Status or Logs.
-    Bridge(BridgePage),
 }
 
 /// Which view sent a command, so its outcome goes back there.
@@ -87,14 +81,14 @@ enum Origin {
     Appearance,
 }
 
-/// The settings, on corundum-framework-gui's [`SettingsLayout`]: the app's sections, then General (Appearance), then Sync (workspace,
-/// devices, workgroup, API keys, embedding), then the settings pages under
-/// "Configuration", then About (the services and the version). Hold one; call
-/// [`ui`](Self::ui) every frame it is shown.
+/// The settings, on corundum-framework-gui's [`SettingsLayout`]: the app's sections, then
+/// General (Appearance), then Sync (workspace, devices, network, API keys, embedding), then
+/// the settings pages under "Configuration", then About (the server and the version). Hold
+/// one; call [`ui`](Self::ui) every frame it is shown.
 ///
 /// The settings pages come from the settings schema: a section that is all the app's is
-/// listed under the app's heading, one named like the Embedding screen is shown inside it,
-/// and the rest are under "Configuration". They are loaded when first shown, and again
+/// listed under the app's heading, one named like the Network or the Embedding screen is
+/// shown inside it, and the rest are under "Configuration". They are loaded when first shown, and again
 /// after a write, a restart, or a change of the app server's workspace.
 ///
 /// Inside a [`Shell`](crate::Shell), the shell calls [`poll`](Self::poll) and shows the
@@ -112,7 +106,6 @@ pub struct Settings {
     banner: ServiceStatusBanner,
     workspaces: WorkspacePicker,
     devices: DeviceList,
-    workgroup: WorkgroupView,
     embedding: EmbeddingView,
     api_keys: ApiKeysView,
     /// The settings as last loaded; `None` until a load answers.
@@ -136,13 +129,9 @@ pub struct Settings {
     /// snapshot.
     seen_look: Option<GuiValues>,
     appearance: AppearancePage,
-    /// The bridge's own window's pages, when this is it ([`Settings::for_bridge`]).
-    bridge_window: Option<(StatusView, LogsView)>,
     /// About's rows in a package ([`Settings::with_package_about`]).
     #[cfg(feature = "package")]
     package_about: Option<crate::package::PackageAbout>,
-    /// The summary that links to Sapphire Bridge, made when first shown.
-    bridge_summary: Option<BridgeSummary>,
     /// The page the last [`ui`](Self::ui) drew, for the tests.
     #[cfg(test)]
     drawn: Option<Page>,
@@ -169,7 +158,6 @@ impl Settings {
             banner: ServiceStatusBanner::default(),
             workspaces: WorkspacePicker::default(),
             devices: DeviceList::default(),
-            workgroup: WorkgroupView::default(),
             embedding: EmbeddingView::default(),
             api_keys: ApiKeysView::default(),
             config: None,
@@ -182,8 +170,6 @@ impl Settings {
             workspace: None,
             pending: HashMap::new(),
             seen_look: None,
-            bridge_window: None,
-            bridge_summary: None,
             #[cfg(feature = "package")]
             package_about: None,
             appearance: AppearancePage::default(),
@@ -218,7 +204,7 @@ impl Settings {
     }
 
     /// Does nothing: the framework keeps the theme in the settings registry, synced
-    /// across the workgroup, and installs it itself (#327).
+    /// across the workspace, and installs it itself (#327).
     #[deprecated(note = "the framework saves the theme in the settings registry (#327)")]
     pub fn with_theme(self, _theme: ThemeSettings) -> Settings {
         self
@@ -228,36 +214,6 @@ impl Settings {
     #[deprecated(note = "the framework saves the theme in the settings registry (#327)")]
     pub fn take_theme_changed(&mut self) -> Option<ThemeSettings> {
         None
-    }
-
-    /// Sapphire Bridge's own window: the bridge's pages — Status, Workgroup, Devices,
-    /// Embedding, Appearance, Logs and About — over a
-    /// [`ClientMode::BridgeOnly`](crate::client::ClientMode::BridgeOnly) client.
-    pub fn for_bridge(client: FrameworkClient) -> Settings {
-        let logs = LogsView::new(crate::bridge_window::bridge_log_dir().unwrap_or_default());
-        Settings {
-            bridge_window: Some((StatusView::default(), logs)),
-            banner: ServiceStatusBanner::bridge_only(),
-            ..Settings::new(client)
-        }
-    }
-
-    /// The bridge's window in a cargo-packager package, `ctx` its context: About shows the
-    /// package's updates (`updater`; none: the binary's release row), the bridge's service
-    /// row, its command line `cli`, and the window's entry in the app menu.
-    #[cfg(feature = "package")]
-    pub fn with_package(
-        mut self,
-        ctx: &egui::Context,
-        updater: Option<corundum_framework_package::Updater>,
-        service: fn() -> corundum_framework_service::ServiceSpec,
-        cli: Option<corundum_framework_package::CliSpec>,
-        version: &str,
-    ) -> Settings {
-        self.package_about = Some(crate::package::PackageAbout::new(
-            ctx, updater, service, cli, version,
-        ));
-        self
     }
 
     /// An app's window in a cargo-packager package: About shows `about`'s rows — the package's
@@ -272,43 +228,19 @@ impl Settings {
         self
     }
 
-    /// Open `page` of the bridge's window: the page a start or an activation names.
-    pub fn open_page(&mut self, page: BridgePage) {
-        let page = match page {
-            BridgePage::Status => Page::Bridge(BridgePage::Status),
-            BridgePage::Workgroup => Page::Sync(Screen::Workgroup),
-            BridgePage::Devices => Page::Sync(Screen::Devices),
-            BridgePage::Embedding => Page::Sync(Screen::Embedding),
-            BridgePage::Appearance => Page::Appearance,
-            BridgePage::Logs => Page::Bridge(BridgePage::Logs),
-            BridgePage::About => Page::About,
-        };
-        self.layout.open(Some(page));
-    }
-
     /// The client the framework's pages use.
     pub fn client(&self) -> &FrameworkClient {
         &self.client
     }
 
-    /// The services' state, as of the last refresh.
+    /// The app server's state, as of the last refresh.
     pub fn health(&self) -> Health {
-        let snapshot = self.snapshot();
-        if self.bridge_window.is_some() {
-            Health::of_bridge(&snapshot)
-        } else {
-            Health::of(&snapshot)
-        }
+        Health::of(&self.snapshot())
     }
 
-    /// Whether the process the settings are read from answers: the app server, or — in
-    /// the bridge's own window, which has none — the bridge.
+    /// Whether the app server, which the settings are read from, answers.
     fn source_up(&self, snapshot: &Snapshot) -> bool {
-        if self.bridge_window.is_some() {
-            snapshot.bridge.up().is_some()
-        } else {
-            snapshot.server.up().is_some()
-        }
+        snapshot.server.up().is_some()
     }
 
     /// Whether About is the page open.
@@ -342,18 +274,22 @@ impl Settings {
         }
     }
 
-    /// Apply the theme and the language the settings hold, whenever the bridge reports
+    /// Apply the theme and the language the settings hold, whenever the app server reports
     /// other values than last time: at start, after a write, after a sync from another
     /// device. [`look::apply`] installs them and keeps them on the device, so the next start
-    /// opens in them before the bridge answers, or without one. Only a change of the values
+    /// opens in them before the server answers, or without one. Only a change of the values
     /// applies, so a slider being dragged on the Appearance page keeps its preview. Without
-    /// the values (no bridge, or an older one) the look stays; without `gui.locale` (a
-    /// bridge that knows the theme but not the language) the language stays the one last
-    /// applied. A [`Shell`](crate::Shell) calls this every frame; on its own,
-    /// [`ui`](Self::ui) does.
+    /// the values (no server, or one that does not report them) the look stays; without
+    /// `gui.locale` the language stays the one last applied. A [`Shell`](crate::Shell) calls
+    /// this every frame; on its own, [`ui`](Self::ui) does.
     pub fn follow_theme(&mut self, ctx: &egui::Context) {
         let snapshot = self.snapshot();
-        let Some(gui) = snapshot.bridge.up().and_then(|b| b.gui.as_ref()) else {
+        let Some(gui) = snapshot
+            .server
+            .up()
+            .map(|s| &s.gui)
+            .filter(|g| !g.is_empty())
+        else {
             return;
         };
         let values: GuiValues = gui
@@ -389,8 +325,8 @@ impl Settings {
         self.seen_look = None;
     }
 
-    /// Render the status banner: the services and their install buttons, a newer release,
-    /// an install's failure.
+    /// Render the status banner: the app server and its install button, a newer release, an
+    /// install's failure.
     pub fn status_ui(&mut self, ui: &mut egui::Ui) {
         let snapshot = self.snapshot();
         let cx = ViewCtx {
@@ -436,9 +372,6 @@ impl Settings {
     }
 
     fn first_page(&self) -> Page {
-        if self.bridge_window.is_some() {
-            return Page::Bridge(BridgePage::Status);
-        }
         if self.app_sections.is_empty() {
             Page::Sync(Screen::Workspaces)
         } else {
@@ -449,9 +382,6 @@ impl Settings {
     /// The list: headings, entries and gaps, in order, in the language installed in `ctx`.
     /// A page with a draft is marked.
     fn list(&self, ctx: &egui::Context) -> Vec<ListItem<Page>> {
-        if self.bridge_window.is_some() {
-            return self.bridge_list(ctx);
-        }
         let dirty = self.drafts.dirty_sections();
         let config = |placement: Placement| -> Vec<ListItem<Page>> {
             self.pages
@@ -488,22 +418,13 @@ impl Settings {
             tr!(ctx, "sapphire-settings-appearance"),
         ));
         out.push(ListItem::Heading(tr!(ctx, "sapphire-settings-sync")));
-        let linked = self.client.bridge_pages() == BridgePages::Linked;
-        let screens: Vec<(Screen, &str)> = if linked {
-            vec![
-                (Screen::Workspaces, "sapphire-settings-workspace"),
-                (Screen::ApiKeys, "sapphire-settings-api-keys"),
-                (Screen::Bridge, "sapphire-bridge-summary-title"),
-            ]
-        } else {
-            SYNC_SCREENS.to_vec()
-        };
-        for (screen, id) in screens {
-            let joined = screen == JOINED_SCREEN.0
-                && self.pages.iter().any(|p| {
-                    p.placement == Placement::Screen(JOINED_SCREEN.1.to_owned())
+        for (screen, id) in SYNC_SCREENS {
+            let joined = joined_section(screen).is_some_and(|section| {
+                self.pages.iter().any(|p| {
+                    p.placement == Placement::Screen(section.to_owned())
                         && dirty.contains(&p.section)
-                });
+                })
+            });
             out.push(ListItem::Entry {
                 page: Page::Sync(screen),
                 label: tr!(ctx, id),
@@ -526,47 +447,8 @@ impl Settings {
         out
     }
 
-    /// The bridge's window's list: its pages, the bridge's settings pages, About.
-    fn bridge_list(&self, ctx: &egui::Context) -> Vec<ListItem<Page>> {
-        let entry = |page: Page, id: &str| ListItem::entry(page, tr!(ctx, id));
-        let mut out = vec![
-            ListItem::Heading(tr!(ctx, "sapphire-bridge-window-title")),
-            entry(
-                Page::Bridge(BridgePage::Status),
-                "sapphire-bridge-page-status",
-            ),
-            entry(Page::Sync(Screen::Workgroup), "sapphire-settings-workgroup"),
-            entry(Page::Sync(Screen::Devices), "sapphire-settings-devices"),
-            entry(Page::Sync(Screen::Embedding), "sapphire-settings-embedding"),
-            entry(Page::Appearance, "sapphire-settings-appearance"),
-            entry(Page::Bridge(BridgePage::Logs), "sapphire-bridge-page-logs"),
-        ];
-        let dirty = self.drafts.dirty_sections();
-        let rest: Vec<ListItem<Page>> = self
-            .pages
-            .iter()
-            .filter(|p| p.placement == Placement::Configuration)
-            .map(|p| ListItem::Entry {
-                page: Page::Config(p.section.clone()),
-                label: p.section.clone(),
-                dirty: dirty.contains(&p.section),
-            })
-            .collect();
-        if !rest.is_empty() {
-            out.push(ListItem::Heading(tr!(
-                ctx,
-                "sapphire-settings-configuration"
-            )));
-            out.extend(rest);
-        }
-        out.push(ListItem::Gap);
-        out.push(entry(Page::About, "sapphire-settings-about"));
-        out
-    }
-
     fn page_ui(&mut self, ui: &mut egui::Ui, page: Page) {
         match page {
-            Page::Bridge(page) => self.bridge_page_ui(ui, page),
             Page::App(i) => {
                 if let Some(section) = self.app_sections.get_mut(i) {
                     section.ui(ui);
@@ -590,62 +472,25 @@ impl Settings {
         }
     }
 
-    fn bridge_page_ui(&mut self, ui: &mut egui::Ui, page: BridgePage) {
-        let snapshot = self.snapshot();
-        let busy = self.busy(&Origin::Restart);
-        let Some((status, logs)) = &mut self.bridge_window else {
-            return;
-        };
-        let command = match page {
-            BridgePage::Status => {
-                let cx = ViewCtx {
-                    snapshot: &snapshot,
-                    app_name: self.client.app().app_name,
-                    busy,
-                };
-                status.ui(ui, &cx)
-            }
-            BridgePage::Logs => {
-                logs.ui(ui);
-                None
-            }
-            // The others are the shared pages.
-            _ => None,
-        };
-        if let Some(command) = command {
-            self.send(command, Origin::Restart);
-        }
-    }
-
     fn appearance_ui(&mut self, ui: &mut egui::Ui) {
         let snapshot = self.snapshot();
-        // The bridge's window has no app server: the bridge keeps the look.
-        if snapshot.server.up().is_none() && self.bridge_window.is_none() {
+        let Some(server) = snapshot.server.up() else {
             unavailable(
                 ui,
                 Message::new("sapphire-unavailable-server").arg("app", self.client.app().app_name),
             );
             return;
-        }
-        self.ensure_loaded(&snapshot);
-        let bridge = snapshot.bridge.up();
-        let why = match bridge {
-            None => Some(bridge_down()),
-            Some(b) if b.gui.is_none() => Some(old_bridge()),
-            Some(_) => None,
         };
-        if self.config.is_none() && why.is_none() {
+        self.ensure_loaded(&snapshot);
+        if self.config.is_none() {
             self.unloaded_ui(ui, &snapshot);
             return;
         }
         let cx = AppearanceCtx {
             state: self.config.as_ref(),
-            unavailable: why,
+            unavailable: None,
             busy: self.busy(&Origin::Appearance),
-            workgroup: bridge.is_some_and(|b| b.status.workgroup.is_some()),
-            language: bridge
-                .and_then(|b| b.gui.as_ref())
-                .is_some_and(|g| g.contains_key(sapphire_bridge_api::settings::gui::LOCALE)),
+            workspace: server.current.is_some(),
         };
         if let Some(command) = self.appearance.ui(ui, &cx) {
             self.send(command, Origin::Appearance);
@@ -663,33 +508,25 @@ impl Settings {
         let command = match screen {
             Screen::Workspaces => self.workspaces.ui(ui, &cx),
             Screen::Devices => self.devices.ui(ui, &cx),
-            Screen::Workgroup => self.workgroup.ui(ui, &cx),
             Screen::ApiKeys => {
                 self.api_keys.ui(ui, &cx);
                 None
             }
-            Screen::Bridge => {
-                let summary = self.bridge_summary.get_or_insert_with(|| {
-                    BridgeSummary::new(
-                        crate::platform::bridge_desktop_exe(),
-                        Box::new(spawn_detached),
-                    )
-                });
-                summary.ui(ui, cx.snapshot);
-                None
-            }
-            Screen::Embedding => {
+            Screen::Network | Screen::Embedding => {
                 self.ensure_loaded(&snapshot);
                 self.restart_ui(ui, &snapshot);
-                self.embedding.ui(ui, &cx);
-                ui.add_space(12.0);
+                if screen == Screen::Embedding {
+                    self.embedding.ui(ui, &cx);
+                    ui.add_space(12.0);
+                }
                 if self.config.is_none() {
                     self.unloaded_ui(ui, &snapshot);
                 }
+                let section = joined_section(screen).unwrap_or_default();
                 let joined: Vec<String> = self
                     .pages
                     .iter()
-                    .filter(|p| p.placement == Placement::Screen(JOINED_SCREEN.1.into()))
+                    .filter(|p| p.placement == Placement::Screen(section.into()))
                     .map(|p| p.section.clone())
                     .collect();
                 for section in joined {
@@ -765,11 +602,7 @@ impl Settings {
 
     fn about_ui(&mut self, ui: &mut egui::Ui) {
         let app = self.client.app();
-        if self.bridge_window.is_some() {
-            ui.heading(tr!(ui, "sapphire-bridge-window-title"));
-        } else {
-            ui.heading(app.app_name);
-        }
+        ui.heading(app.app_name);
         ui.label(tr!(ui, "sapphire-settings-version", version = app.version));
         ui.add_space(8.0);
         ui.label(egui::RichText::new(tr!(ui, "sapphire-settings-services")).strong());
@@ -787,13 +620,10 @@ impl Settings {
             Origin::Banner => self.banner.on_outcome(result),
             Origin::Screen(Screen::Workspaces) => self.workspaces.on_outcome(result),
             Origin::Screen(Screen::Devices) => self.devices.on_outcome(result),
-            Origin::Screen(Screen::Workgroup) => self.workgroup.on_outcome(result),
             // It sends nothing: the keys are the workspace's files.
             Origin::Screen(Screen::ApiKeys) => {}
-            // It runs the bridge's window; it sends nothing.
-            Origin::Screen(Screen::Bridge) => {}
-            // It only shows; its settings page sends.
-            Origin::Screen(Screen::Embedding) => {}
+            // They only show; their settings pages send.
+            Origin::Screen(Screen::Network | Screen::Embedding) => {}
             Origin::Page(section) => {
                 if let Some(page) = self.config_pages.get_mut(&section) {
                     page.on_outcome(result, &mut self.drafts);
@@ -829,7 +659,12 @@ impl Settings {
 
     /// Keep a load's settings, and the pages their schema makes. Drafts are untouched.
     fn loaded(&mut self, state: ConfigState) {
-        self.pages = pages(&state.schema, &[JOINED_SCREEN.1, APPEARANCE]);
+        let skip: Vec<&str> = JOINED_SCREENS
+            .iter()
+            .map(|(_, section)| *section)
+            .chain([APPEARANCE])
+            .collect();
+        self.pages = pages(&state.schema, &skip);
         for spec in &self.pages {
             let page = self
                 .config_pages
@@ -846,14 +681,6 @@ impl Settings {
     /// Reload once the app server's workspace changes, the settings having been loaded.
     /// The app server going away lets showing a page load again.
     fn track_workspace(&mut self, snapshot: &Snapshot) {
-        // The bridge's window has no workspace; a bridge that went away is loaded from
-        // again when it is back.
-        if self.bridge_window.is_some() {
-            if snapshot.bridge.up().is_none() {
-                self.load_tried = false;
-            }
-            return;
-        }
         let Some(server) = snapshot.server.up() else {
             self.load_tried = false;
             return;
@@ -919,107 +746,88 @@ impl Settings {
     }
 }
 
+/// The settings section shown inside `screen`, if it shows one.
+fn joined_section(screen: Screen) -> Option<&'static str> {
+    JOINED_SCREENS
+        .iter()
+        .find(|(s, _)| *s == screen)
+        .map(|(_, section)| *section)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{
-        BridgeState, Command, CommandOutput, ConfigState, Conn, ServerState, Snapshot,
-    };
+    use crate::client::{Command, CommandOutput, ConfigState, Conn, ServerState, Snapshot};
     use crate::test_support::{client, render, render_in};
     use crate::views::config::widgets::tests::drawn_text;
     use corundum_framework_gui::{i18n, theme};
-    use sapphire_backend::protocol::{CurrentWorkspace, StatusReport, SyncStatusResult};
+    use sapphire_backend::protocol::{
+        CurrentWorkspace, DeviceInfo, EmbedInfoResult, EmbedModelInfo, EmbedNote, PeerInfo,
+        PeersResult, SyncStatusResult,
+    };
+    use sapphire_bridge_api::GrainId;
     use sapphire_bridge_api::settings::{Apply, Process};
     use sapphire_bridge_api::{ConfigWriteResult, Entry, EntryValue, Kind, Scope, SettingDef};
-    use sapphire_bridge_api::{
-        EmbedInfoResult, EmbedNote, EmbedSettingsResult, GrainId, LocalModel, ModelSettings,
-        ModelSource, PeerInfo, RemoteModel, Slot, StatusResult, WorkgroupStatus,
-        WorkgroupWorkspaceInfo,
-    };
 
+    /// A server serving a synced workspace of two devices, embedding remotely without a key.
     fn rich() -> Snapshot {
-        let wg = GrainId::random();
+        let (desk, laptop) = (GrainId::random(), GrainId::random());
+        let device = |device_id, name: &str, this_device| DeviceInfo {
+            device_id,
+            name: name.into(),
+            node_id: Some("aaaa".into()),
+            priority: 1,
+            retired_at: None,
+            this_device,
+        };
+        let mut state = ServerState::for_tests(
+            Some(CurrentWorkspace {
+                root: "/x/notes".into(),
+                reachable: true,
+                workspace_id: None,
+                sync: SyncStatusResult {
+                    enabled: true,
+                    ..SyncStatusResult::not_synced()
+                },
+            }),
+            None,
+        );
+        state.devices = Some(vec![
+            device(desk, "desk", true),
+            device(laptop, "laptop", false),
+        ]);
+        state.peers = Some(PeersResult {
+            peers: vec![PeerInfo {
+                device_id: laptop,
+                name: "laptop".into(),
+                node_id: "bbbb".into(),
+                connected: false,
+                priority: 1,
+                availability: None,
+            }],
+            roles: vec![],
+        });
+        state.embed = Some(EmbedInfoResult {
+            enabled: true,
+            model: Some(EmbedModelInfo {
+                model: "m".into(),
+                dimension: 8,
+                template_version: 0,
+                revision: None,
+                max_tokens: None,
+                images: false,
+            }),
+            loaded: false,
+            note: Some(EmbedNote::KeyMissing),
+        });
         Snapshot {
             fetched: true,
-            bridge: Conn::Up(BridgeState {
-                gui: None,
-                status: StatusResult {
-                    version: "1".into(),
-                    node_id: "aaaa".into(),
-                    workgroup: Some(WorkgroupStatus {
-                        workgroup_id: wg,
-                        name: "home".into(),
-                        devices: 2,
-                    }),
-                    routes: vec![],
-                    embedding: None,
-                },
-                peers: vec![
-                    PeerInfo {
-                        device_id: GrainId::random(),
-                        name: "desk".into(),
-                        node_id: "aaaa".into(),
-                        connected: true,
-                        priority: 1,
-                        availability: None,
-                    },
-                    PeerInfo {
-                        device_id: GrainId::random(),
-                        name: "laptop".into(),
-                        node_id: "bbbb".into(),
-                        connected: false,
-                        priority: 1,
-                        availability: None,
-                    },
-                ],
-                peer_roles: vec![],
-                ledger: vec![WorkgroupWorkspaceInfo {
-                    workspace_id: GrainId::random(),
-                    app_name: "app".into(),
-                    name: "remote".into(),
-                }],
-                embedding: Some(EmbedSettingsResult {
-                    models: ModelSettings {
-                        local: Some(LocalModel::default()),
-                        remote: Some(RemoteModel {
-                            endpoint: "https://api.example.com".into(),
-                            model: "m".into(),
-                            dimension: 8,
-                        }),
-                    },
-                    source: Some(ModelSource::Workgroup),
-                    remote_enabled: true,
-                    active: Some(Slot::Remote),
-                    info: EmbedInfoResult {
-                        enabled: true,
-                        note: Some(EmbedNote::KeyMissing),
-                        ..EmbedInfoResult::default()
-                    },
-                    ..EmbedSettingsResult::default()
-                }),
-            }),
-            server: Conn::Up(ServerState {
-                info: StatusReport {
-                    running: true,
-                    version: Some("1".into()),
-                    pid: Some(1),
-                    managed_by: None,
-                    app: vec![],
-                },
-                current: Some(CurrentWorkspace {
-                    root: "/x/notes".into(),
-                    reachable: true,
-                    workspace_id: None,
-                    sync: SyncStatusResult::not_synced(),
-                }),
-                update: None,
-            }),
+            server: Conn::Up(state),
         }
     }
 
     fn render_views(snapshot: &Snapshot) {
         let mut banner = ServiceStatusBanner::default();
-        let mut wg = WorkgroupView::default();
         let mut devices = DeviceList::default();
         let mut workspaces = WorkspacePicker::default();
         let mut embedding = EmbeddingView::default();
@@ -1031,7 +839,6 @@ mod tests {
                 busy: false,
             };
             assert!(banner.ui(ui, &cx).is_none());
-            assert!(wg.ui(ui, &cx).is_none());
             assert!(devices.ui(ui, &cx).is_none());
             assert!(workspaces.ui(ui, &cx).is_none());
             embedding.ui(ui, &cx);
@@ -1049,8 +856,11 @@ mod tests {
         render_views(&Snapshot::default());
         render_views(&Snapshot {
             fetched: true,
-            bridge: Conn::Incompatible("update sapphire-bridge".into()),
             server: Conn::Error("closed".into()),
+        });
+        render_views(&Snapshot {
+            fetched: true,
+            server: Conn::Incompatible("update the app".into()),
         });
     }
 
@@ -1143,13 +953,13 @@ mod tests {
         }
     }
 
-    /// An app section, two others, and Embedding, whose cache dir awaits a restart.
+    /// An app section, Network, Server, and Embedding, whose cache dir awaits a restart.
     fn config_state() -> ConfigState {
         ConfigState {
             schema: vec![
                 def("sapphire-gui-test.color", "Look", Process::App),
-                def("net.discovery", "Network", Process::Bridge),
-                def("embed.cache_dir", "Embedding", Process::Bridge),
+                def("net.discovery", "Network", Process::App),
+                def("embed.cache_dir", "Embedding", Process::App),
                 def("http.listen", "Server", Process::App),
             ],
             effective: vec![Entry {
@@ -1185,11 +995,8 @@ mod tests {
     }
 
     #[test]
-    fn linked_settings_has_no_bridge_pages() {
-        let (client, _rt) = crate::test_support::client_with(
-            crate::client::ClientMode::App,
-            crate::client::BridgePages::Linked,
-        );
+    fn the_sync_pages_are_the_servers() {
+        let (client, _rt) = crate::test_support::client();
         let labels = entry_labels(&Settings::new(client));
         let sync: Vec<&str> = labels
             .iter()
@@ -1198,123 +1005,9 @@ mod tests {
             .take_while(|l| !l.starts_with('#') && *l != "-")
             .map(String::as_str)
             .collect();
-        assert_eq!(sync, ["Workspace", "API keys", "Sapphire Bridge"]);
-        let (client, _rt) = crate::test_support::client();
-        let labels = entry_labels(&Settings::new(client));
-        for page in ["Devices", "Workgroup", "Embedding"] {
-            assert!(labels.contains(&page.to_owned()), "{labels:?}");
-        }
-    }
-
-    #[test]
-    fn summary_shows_workgroup_and_connected() {
-        let s = crate::views::bridge_summary::Summary::of(&rich());
-        assert_eq!(s.workgroup.as_deref(), Some("home"));
-        assert_eq!((s.connected, s.total), (1, 2));
-    }
-
-    #[test]
-    fn bridge_settings_lists_the_bridge_pages() {
-        let (client, _rt) = crate::test_support::client_with(
-            crate::client::ClientMode::BridgeOnly,
-            crate::client::BridgePages::InApp,
-        );
-        let settings = Settings::for_bridge(client);
         assert_eq!(
-            entry_labels(&settings),
-            [
-                "# Sapphire Bridge",
-                "Status",
-                "Workgroup",
-                "Devices",
-                "Embedding",
-                "Appearance",
-                "Logs",
-                "-",
-                "About"
-            ]
-        );
-    }
-
-    /// The bridge's window over a bridge that answers: no app server, by design.
-    fn bridge_window_up() -> (Settings, tokio::runtime::Runtime) {
-        let (client, rt) = crate::test_support::client_with(
-            crate::client::ClientMode::BridgeOnly,
-            crate::client::BridgePages::InApp,
-        );
-        let mut settings = Settings::for_bridge(client);
-        settings.test_snapshot = Some(Snapshot {
-            server: Conn::Absent,
-            ..rich()
-        });
-        (settings, rt)
-    }
-
-    #[test]
-    fn the_bridge_window_loads_its_settings_from_the_bridge() {
-        let (mut settings, _rt) = bridge_window_up();
-        settings.open_page(crate::bridge_window::BridgePage::Appearance);
-        render([900.0, 600.0], |ui| settings.ui(ui));
-        assert_eq!(loads(&settings), 1);
-    }
-
-    #[test]
-    fn the_bridge_window_is_healthy_with_the_bridge_alone() {
-        let (mut settings, _rt) = bridge_window_up();
-        assert_eq!(settings.health(), Health::Healthy);
-        let drawn = drawn_text(|ui| settings.status_ui(ui));
-        assert!(
-            !drawn.contains("Install"),
-            "no app server to install: {drawn}"
-        );
-    }
-
-    #[cfg(feature = "package")]
-    #[test]
-    fn about_shows_the_service_and_updates() {
-        use corundum_framework_package::Updater;
-        use corundum_framework_update::PackageState;
-        fn svc() -> corundum_framework_service::ServiceSpec {
-            corundum_framework_service::ServiceSpec {
-                app_name: "sapphire-bridge",
-                description: String::new(),
-                args: vec!["serve".into()],
-                legacy_labels: Vec::new(),
-                post_install: None,
-            }
-        }
-        let (client, _rt) = crate::test_support::client_with(
-            crate::client::ClientMode::BridgeOnly,
-            crate::client::BridgePages::InApp,
-        );
-        let mut settings = Settings::for_bridge(client).with_package(
-            &egui::Context::default(),
-            Some(Updater::for_tests(PackageState::UpToDate)),
-            svc,
-            None,
-            "0.0.0",
-        );
-        settings.open_page(crate::bridge_window::BridgePage::About);
-        let drawn = drawn_text(|ui| settings.ui(ui));
-        assert!(drawn.contains("Background: sapphire-bridge"), "{drawn}");
-        assert!(drawn.contains("Sapphire Bridge"), "{drawn}");
-    }
-
-    #[test]
-    fn open_page_from_activation() {
-        let (client, _rt) = crate::test_support::client_with(
-            crate::client::ClientMode::BridgeOnly,
-            crate::client::BridgePages::InApp,
-        );
-        let mut settings = Settings::for_bridge(client);
-        settings.open_page(crate::bridge_window::BridgePage::Devices);
-        render([900.0, 600.0], |ui| settings.ui(ui));
-        assert_eq!(settings.drawn, Some(Page::Sync(Screen::Devices)));
-        settings.open_page(crate::bridge_window::BridgePage::Logs);
-        render([900.0, 600.0], |ui| settings.ui(ui));
-        assert_eq!(
-            settings.drawn,
-            Some(Page::Bridge(crate::bridge_window::BridgePage::Logs))
+            sync,
+            ["Workspace", "Devices", "Network", "API keys", "Embedding"]
         );
     }
 
@@ -1338,11 +1031,10 @@ mod tests {
                 "# Sync",
                 "Workspace",
                 "Devices",
-                "Workgroup",
+                "Network",
                 "API keys",
                 "Embedding",
                 "# Configuration",
-                "Network",
                 "Server",
                 "-",
                 "About",
@@ -1381,9 +1073,9 @@ mod tests {
         // Loaded: nothing more to fetch, on a schema page either.
         shown.loaded(config_state());
         render([900.0, 600.0], |ui| shown.ui(ui));
-        shown.layout.open(Some(Page::Config("Network".into())));
+        shown.layout.open(Some(Page::Config("Server".into())));
         render([900.0, 600.0], |ui| shown.ui(ui));
-        assert_eq!(shown.drawn, Some(Page::Config("Network".into())));
+        assert_eq!(shown.drawn, Some(Page::Config("Server".into())));
         assert_eq!(loads(&shown), 1);
         // Another page needs nothing.
         let (mut other, _rt2) = settings();
@@ -1451,10 +1143,9 @@ mod tests {
         settings.layout.open(Some(Page::Sync(Screen::Embedding)));
         let drawn = drawn_text(|ui| settings.ui(ui));
         for text in [
-            "sapphire-bridge needs a restart to apply: embed.cache_dir",
-            "The remote model is configured",
-            "API key\nnot set\n",
-            "https://api.example.com",
+            "needs a restart to apply: embed.cache_dir",
+            "Embedding with m (8 dimensions)",
+            "no API key",
             "embed.cache_dir",
         ] {
             assert!(drawn.contains(text), "{text} missing from {drawn}");
@@ -1466,10 +1157,24 @@ mod tests {
             "the list entry and one heading: {drawn}"
         );
         let banner = drawn.find("needs a restart").unwrap();
-        let status = drawn.find("https://api.example.com").unwrap();
+        let status = drawn.find("Embedding with m").unwrap();
         let row = drawn.rfind("embed.cache_dir").unwrap();
         assert!(banner < status && status < row, "{drawn}");
         assert_eq!(loads(&settings), 0, "already loaded");
+    }
+
+    #[test]
+    fn network_shows_its_section_page() {
+        let (mut settings, _rt) = settings();
+        settings.test_snapshot = Some(rich());
+        settings.track_workspace(&rich());
+        settings.loaded(config_state());
+        settings.layout.open(Some(Page::Sync(Screen::Network)));
+        let drawn = drawn_text(|ui| settings.ui(ui));
+        assert!(drawn.contains("\nnet.discovery\n"), "{drawn}");
+        // Only the restart banner names the embedder's key; its page is not here.
+        assert_eq!(drawn.matches("embed.cache_dir").count(), 1, "{drawn}");
+        assert!(!drawn.contains("Embedding with"), "{drawn}");
     }
 
     #[test]
@@ -1497,11 +1202,11 @@ mod tests {
 
     // ── following the theme ─────────────────────────────────────────────────
 
-    /// `rich()` with the bridge reporting `gui`.
+    /// `rich()` with the server reporting `gui`.
     fn with_gui(gui: Option<crate::client::GuiValues>) -> Snapshot {
         let mut snapshot = rich();
-        if let Conn::Up(bridge) = &mut snapshot.bridge {
-            bridge.gui = gui;
+        if let Conn::Up(server) = &mut snapshot.server {
+            server.gui = gui.unwrap_or_default();
         }
         snapshot
     }
@@ -1593,7 +1298,7 @@ mod tests {
         let mut state = config_state();
         state
             .schema
-            .push(def("gui.theme.contrast", "Appearance", Process::Bridge));
+            .push(def("gui.theme.contrast", "Appearance", Process::App));
         settings.loaded(state);
         let items = settings.list(&crate::test_support::english_ctx());
         assert!(
@@ -1675,7 +1380,7 @@ mod tests {
         );
         settings.follow_theme(&ctx);
         assert_eq!(i18n::current(&ctx).to_string(), "en");
-        // A change of the theme applies the bridge's look, its language as well.
+        // A change of the theme applies the server's look, its language as well.
         settings.test_snapshot = Some(with_locale(contrast("low"), "ja"));
         settings.follow_theme(&ctx);
         assert_eq!(i18n::current(&ctx).to_string(), "ja");
@@ -1734,7 +1439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_look_shows_until_the_bridge_answers() {
+    fn a_kept_look_shows_until_the_server_answers() {
         let dir = tempfile::tempdir().unwrap();
         let store = corundum_framework_gui::store::Store::at(dir.path().join("corundum.toml"));
         let kept = Look {

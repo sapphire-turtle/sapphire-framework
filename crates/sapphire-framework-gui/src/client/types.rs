@@ -4,12 +4,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use grain_id::GrainId;
-use sapphire_backend::protocol::{CurrentWorkspace, StatusReport, UpdateStatus};
-use sapphire_bridge_api::settings::Process;
+use sapphire_backend::protocol::{
+    CurrentWorkspace, DeviceInfo, EmbedInfoResult, PeersResult, StatusReport, UpdateStatus,
+};
 use sapphire_bridge_api::{
-    ConfigEntry, ConfigFieldError, ConfigWriteResult, EmbedSettingsResult, Entry, PeerInfo, Scope,
-    SettingDef, StatusResult, Value, WorkgroupWorkspaceInfo, WorkspaceRoles,
+    ConfigEntry, ConfigFieldError, ConfigWriteResult, Entry, Scope, SettingDef, Value,
 };
 use sapphire_ipc::Endpoint;
 
@@ -22,79 +21,46 @@ pub struct AppIdentity {
     pub version: &'static str,
 }
 
-/// Where the app server and the bridge listen. An app's GUI reaches the bridge through
-/// its app server; the bridge's own window ([`ClientMode::BridgeOnly`]) reaches it here.
+/// Where the app server listens.
 #[derive(Clone, Debug)]
 pub struct Endpoints {
     /// The app server.
     pub app: Endpoint,
-    /// The bridge's control plane.
-    pub bridge: Endpoint,
 }
 
 impl Endpoints {
-    /// The built-in endpoints in this user's runtime directory.
+    /// The built-in endpoint in this user's runtime directory.
     pub fn default_for(app_name: &str) -> sapphire_ipc::Result<Endpoints> {
         let dir = sapphire_ipc::runtime_dir()?;
         Ok(Endpoints {
-            app: Endpoint::in_dir(app_name, dir.clone()),
-            bridge: Endpoint::in_dir(sapphire_ipc::BRIDGE_NAME, dir),
+            app: Endpoint::in_dir(app_name, dir),
         })
     }
 }
 
-/// Whom the client talks to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ClientMode {
-    /// An app's GUI: its app server, and the bridge through the server's relay.
-    #[default]
-    App,
-    /// The bridge's own window: the bridge directly, and no app server.
-    BridgeOnly,
-}
-
-/// Where an app's Settings shows the bridge's pages (Devices, Workgroup, Embedding).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum BridgePages {
-    /// In the app, as on a phone, whose bridge runs in the app's process.
-    #[default]
-    InApp,
-    /// In Sapphire Bridge's own window: the app shows a summary and links there.
-    Linked,
-}
-
-/// The executables whose `service install` verb registers each service.
+/// The executable whose `service install` verb registers the app server.
 #[derive(Clone, Debug)]
 pub struct ServiceExes {
-    /// `sapphire-bridge`.
-    pub bridge: PathBuf,
     /// The application's own CLI, or the desktop binary that carries it.
     pub app: PathBuf,
 }
 
 impl ServiceExes {
-    /// The binaries next to the running executable — how the apps are shipped.
+    /// The CLI next to the running executable — how the apps are shipped.
     pub fn siblings(app_name: &str) -> std::io::Result<ServiceExes> {
         let exe = std::env::current_exe()?;
         let dir = exe.parent().map(PathBuf::from).unwrap_or_default();
         let suffix = std::env::consts::EXE_SUFFIX;
         Ok(ServiceExes {
-            bridge: dir.join(format!("sapphire-bridge{suffix}")),
             app: dir.join(format!("{app_name}{suffix}")),
         })
     }
 
     /// For a desktop binary that carries the app server, the CLI and MCP as subcommands
     /// (#366): the app's server is this executable — the AppImage it runs from, inside one
-    /// ([`service_exe`](corundum_framework_service::service_exe)) — and `sapphire-bridge`
-    /// is still looked for next to it, until where the bridge is installed is settled
-    /// (#357, #363).
+    /// ([`service_exe`](corundum_framework_service::service_exe)).
     pub fn single_binary() -> std::io::Result<ServiceExes> {
-        let exe = std::env::current_exe()?;
-        let dir = exe.parent().map(PathBuf::from).unwrap_or_default();
-        let suffix = std::env::consts::EXE_SUFFIX;
         Ok(ServiceExes {
-            bridge: dir.join(format!("sapphire-bridge{suffix}")),
             app: service_exe()?,
         })
     }
@@ -120,11 +86,6 @@ pub struct ClientConfig {
     /// How long `service install` may take. Long, because it may wait on an elevation
     /// (UAC) prompt a person has to answer.
     pub install_timeout: Duration,
-    /// Whom the client talks to.
-    pub mode: ClientMode,
-    /// Where Settings shows the bridge's pages; with [`BridgePages::Linked`] the client
-    /// also fetches only what the summary needs.
-    pub bridge_pages: BridgePages,
 }
 
 impl ClientConfig {
@@ -140,27 +101,7 @@ impl ClientConfig {
             fetch_timeout: Duration::from_secs(5),
             command_timeout: Duration::from_secs(30),
             install_timeout: Duration::from_secs(5 * 60),
-            mode: ClientMode::App,
-            bridge_pages: BridgePages::InApp,
             app,
-        })
-    }
-
-    /// The bridge's own window: the bridge directly, no app server. "Install & start" of
-    /// the bridge registers the running executable (`sapphire-bridge-desktop serve`).
-    pub fn bridge_only(version: &'static str) -> std::io::Result<ClientConfig> {
-        let app = AppIdentity {
-            app_name: "sapphire-bridge-desktop",
-            version,
-        };
-        let exe = std::env::current_exe()?;
-        Ok(ClientConfig {
-            mode: ClientMode::BridgeOnly,
-            service_exes: ServiceExes {
-                bridge: exe.clone(),
-                app: exe,
-            },
-            ..ClientConfig::new(app)?
         })
     }
 }
@@ -188,26 +129,6 @@ impl<T> Conn<T> {
     }
 }
 
-/// What the bridge said.
-#[derive(Clone, Debug)]
-pub struct BridgeState {
-    /// `bridge.status`.
-    pub status: StatusResult,
-    /// `bridge.peers` (empty without a workgroup).
-    pub peers: Vec<PeerInfo>,
-    /// The roles `bridge.peers` reports per workspace (empty without a workgroup).
-    pub peer_roles: Vec<WorkspaceRoles>,
-    /// `bridge.workspaces` (empty without a workgroup).
-    pub ledger: Vec<WorkgroupWorkspaceInfo>,
-    /// `embed.settings`; `None` from a bridge older than 2.3.
-    pub embedding: Option<EmbedSettingsResult>,
-    /// The theme's settings (`gui.theme.*`) and the language (`gui.locale`), effective
-    /// values; `None` from a bridge that does not know the theme's. `gui.locale` is missing
-    /// from a bridge that knows the theme but not the language: the theme is followed, the
-    /// language stays as installed.
-    pub gui: Option<GuiValues>,
-}
-
 /// The effective values of the window's settings, by key.
 pub type GuiValues = BTreeMap<String, Value>;
 
@@ -220,13 +141,46 @@ pub struct ServerState {
     pub current: Option<CurrentWorkspace>,
     /// `server.update`; `None` from a server older than the method.
     pub update: Option<UpdateStatus>,
+    /// `device.list`: the current workspace's ledger, retired devices included; `None`
+    /// without a workspace, or when the server could not read it.
+    pub devices: Option<Vec<DeviceInfo>>,
+    /// `sync.peers`: who is connected and who was elected; `None` when the workspace does
+    /// not sync.
+    pub peers: Option<PeersResult>,
+    /// `embed.info`: whether this server embeds, with what, and why not.
+    pub embed: Option<EmbedInfoResult>,
+    /// The window's settings (`gui.*`), effective values.
+    pub gui: GuiValues,
 }
 
-/// Both processes, as of the last refresh.
+#[cfg(test)]
+impl ServerState {
+    /// A running server serving `current`, with `update`, and nothing else to say.
+    pub(crate) fn for_tests(
+        current: Option<CurrentWorkspace>,
+        update: Option<UpdateStatus>,
+    ) -> ServerState {
+        ServerState {
+            info: StatusReport {
+                running: true,
+                version: Some("1".into()),
+                pid: Some(1),
+                managed_by: None,
+                app: vec![],
+            },
+            current,
+            update,
+            devices: None,
+            peers: None,
+            embed: None,
+            gui: GuiValues::new(),
+        }
+    }
+}
+
+/// The app server, as of the last refresh.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    /// The bridge.
-    pub bridge: Conn<BridgeState>,
     /// The app server.
     pub server: Conn<ServerState>,
     /// `false` until the first refresh has finished.
@@ -236,38 +190,25 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Snapshot {
-            bridge: Conn::Absent,
             server: Conn::Absent,
             fetched: false,
         }
     }
 }
 
-/// Which service an install targets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServiceTarget {
-    /// `sapphire-bridge`.
-    Bridge,
-    /// The application's server.
-    App,
-}
-
 /// Something the user asked for.
 #[derive(Clone, Debug)]
 pub enum Command {
-    /// Found a workgroup.
-    WorkgroupCreate {
-        /// The workgroup's name.
-        name: String,
-        /// This device's name in it.
-        device_name: String,
-    },
-    /// Join with a ticket.
-    WorkgroupJoin {
+    /// Join the workspace a ticket names, placing it at `dir`, and switch the server to it.
+    WorkspaceJoin {
         /// The invite ticket.
         ticket: String,
-        /// This device's name, or the bridge's default.
+        /// Where the workspace goes on this host.
+        dir: PathBuf,
+        /// The name the invite was issued for; the host's name when absent.
         device_name: Option<String>,
+        /// Take over the existing record of that name, keeping its device id.
+        claim: bool,
     },
     /// Issue an invite ticket.
     DeviceInvite {
@@ -278,6 +219,11 @@ pub enum Command {
     },
     /// Retire a device.
     DeviceRetire {
+        /// The device's name or id.
+        selector: String,
+    },
+    /// Bring a retired device back.
+    DeviceRestore {
         /// The device's name or id.
         selector: String,
     },
@@ -315,16 +261,8 @@ pub enum Command {
     SyncEnable,
     /// Stop syncing the current workspace.
     SyncDisable,
-    /// Bring a workgroup workspace to `dir`, creating the folder and initialising it as a
-    /// workspace first if needed, and switch the server to it.
-    WorkspaceMap {
-        /// The workgroup workspace to map.
-        workspace_id: GrainId,
-        /// Where it goes on this host.
-        dir: PathBuf,
-    },
-    /// Run the target's `service install`.
-    ServiceInstall(ServiceTarget),
+    /// Run the app's `service install`.
+    ServiceInstall,
     /// Read the settings: the schema, the effective values and each scope's file.
     ConfigLoad,
     /// Write settings to one scope: `set` and `unset` are checked first, then written, in
@@ -337,20 +275,20 @@ pub enum Command {
         /// The keys (or prefixes) to remove.
         unset: Vec<String>,
     },
-    /// Restart a process so its restart-only settings take effect, and wait until it is back.
-    Restart(Process),
+    /// Restart the app server so its restart-only settings take effect, and wait until it
+    /// is back.
+    Restart,
 }
 
 /// The settings, as one [`Command::ConfigLoad`] read them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConfigState {
-    /// Every setting the app server and the bridge know; the bridge's are missing when it
-    /// does not answer.
+    /// Every setting the app server knows.
     pub schema: Vec<SettingDef>,
     /// Every setting's effective value.
     pub effective: Vec<Entry>,
-    /// What each scope's file holds: `Device`, `Workgroup`, and `Workspace` only when a
-    /// workspace is selected.
+    /// What each scope's file holds: `Device`, and `Workspace` only when a workspace is
+    /// selected.
     pub by_scope: BTreeMap<Scope, Vec<Entry>>,
 }
 

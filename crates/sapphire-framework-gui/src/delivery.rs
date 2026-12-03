@@ -10,7 +10,7 @@ use crate::client::{Conn, Snapshot};
 pub struct Delivered {
     /// The workspace the event came from.
     pub root: PathBuf,
-    /// The peer that confirmed, as the workgroup names it.
+    /// The peer that confirmed, as the workspace's ledger names it.
     pub device_name: String,
     /// When the client heard it.
     pub at: jiff::Timestamp,
@@ -57,28 +57,20 @@ impl Delivery {
 mod tests {
     use super::*;
     use crate::client::ServerState;
-    use sapphire_backend::protocol::{CurrentWorkspace, StatusReport, SyncStatusResult};
+    use sapphire_backend::protocol::{CurrentWorkspace, SyncStatusResult};
 
     fn snapshot(current: Option<SyncStatusResult>) -> Snapshot {
         Snapshot {
             fetched: true,
-            bridge: Conn::Absent,
-            server: Conn::Up(ServerState {
-                info: StatusReport {
-                    running: true,
-                    version: Some("1".into()),
-                    pid: Some(1),
-                    managed_by: None,
-                    app: vec![],
-                },
-                current: current.map(|sync| CurrentWorkspace {
+            server: Conn::Up(ServerState::for_tests(
+                current.map(|sync| CurrentWorkspace {
                     root: "/ws".into(),
                     reachable: true,
                     workspace_id: None,
                     sync,
                 }),
-                update: None,
-            }),
+                None,
+            )),
         }
     }
 

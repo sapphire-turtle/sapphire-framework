@@ -1,5 +1,5 @@
 //! About in a package: the package's updates, the service's row, the command line and the
-//! app's entry in the OS's app menu, for an app's window and Sapphire Bridge's.
+//! app's entry in the OS's app menu, for an app's window.
 
 use corundum_framework_gui::settings::AboutRows;
 use corundum_framework_gui::update::semver;
@@ -19,34 +19,6 @@ pub struct PackageAbout {
 }
 
 impl PackageAbout {
-    /// Sapphire Bridge's rows, in the window `ctx` belongs to: for `service`, the package's
-    /// command `cli` and its `updater` (none outside a package: the binary's release row
-    /// instead).
-    pub fn new(
-        ctx: &egui::Context,
-        updater: Option<Updater>,
-        service: fn() -> ServiceSpec,
-        cli: Option<CliSpec>,
-        version: &str,
-    ) -> PackageAbout {
-        let release = corundum_framework_update::ReleaseSource::github(
-            "sapphire-turtle",
-            "sapphire-framework",
-        )
-        .asset("sapphire-bridge-desktop")
-        .pubkey(super::UPDATE_PUBKEY);
-        PackageAbout::with_release(
-            ctx,
-            "Sapphire Bridge",
-            release,
-            "sapphire-bridge-desktop",
-            updater,
-            service,
-            cli,
-            version,
-        )
-    }
-
     /// An app's rows, in the window `ctx` belongs to, for `package` at `version` and its
     /// `updater` (none outside a package: the app's `<app>-desktop` release row instead).
     pub fn for_app(
@@ -118,27 +90,6 @@ impl PackageAbout {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn svc() -> ServiceSpec {
-        ServiceSpec {
-            app_name: "sapphire-bridge",
-            description: String::new(),
-            args: vec!["serve".into()],
-            legacy_labels: Vec::new(),
-            post_install: None,
-        }
-    }
-
-    // macOS and Linux put the command on `PATH` only when asked, from this row.
-    #[test]
-    fn about_offers_the_command_line() {
-        let cli = corundum_framework_package::CliSpec {
-            command: "sapphire-bridge",
-        };
-        let ctx = egui::Context::default();
-        assert!(PackageAbout::new(&ctx, None, svc, Some(cli), "0.0.0").offers_cli);
-        assert!(!PackageAbout::new(&ctx, None, svc, None, "0.0.0").offers_cli);
-    }
 
     #[test]
     fn an_apps_about_offers_its_command_line() {

@@ -5,15 +5,14 @@ use std::path::{Path, PathBuf};
 
 use corundum_framework_gui::i18n::Message;
 use grain_id::GrainId;
-use sapphire_backend::protocol::{CurrentWorkspace, Topology};
-use sapphire_bridge_api::{
-    EmbedSettingsResult, PeerInfo, Slot, WorkgroupWorkspaceInfo, WorkspaceRoles,
+use sapphire_backend::protocol::{
+    CurrentWorkspace, DeviceInfo, EmbedInfoResult, EmbedNote, Topology, WorkspaceRoles,
 };
 
 /// The workspace's state, as one badge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Badge {
-    /// Synced, with this many other devices in the workgroup.
+    /// Synced, with this many other devices in the workspace.
     Syncing {
         /// Other devices.
         peers: usize,
@@ -71,38 +70,23 @@ pub fn badge(entry: &CurrentWorkspace) -> Badge {
     }
 }
 
-/// The workgroup's workspaces of `app_name` other than the current one, by sync id.
-pub fn others<'a>(
-    ledger: &'a [WorkgroupWorkspaceInfo],
-    current: Option<&CurrentWorkspace>,
-    app_name: &str,
-) -> Vec<&'a WorkgroupWorkspaceInfo> {
-    let mine = current.and_then(|c| c.workspace_id);
-    ledger
-        .iter()
-        .filter(|w| w.app_name == app_name)
-        .filter(|w| mine != Some(w.workspace_id))
-        .collect()
-}
-
-/// Keep `value`, the priority shown in `peer`'s row, as an edit only while it differs from
-/// the bridge's priority. An unchanged row then follows changes made elsewhere.
-pub fn record_edit(edits: &mut HashMap<GrainId, u8>, peer: &PeerInfo, value: u8) {
-    if value == peer.priority {
-        edits.remove(&peer.device_id);
+/// Keep `value`, the priority shown in `device`'s row, as an edit only while it differs
+/// from the ledger's priority. An unchanged row then follows changes made elsewhere.
+pub fn record_edit(edits: &mut HashMap<GrainId, u8>, device: &DeviceInfo, value: u8) {
+    if value == device.priority {
+        edits.remove(&device.device_id);
     } else {
-        edits.insert(peer.device_id, value);
+        edits.insert(device.device_id, value);
     }
 }
 
-/// Drop the edits the bridge now agrees with, and those for devices no longer listed.
-pub fn prune_edits(edits: &mut HashMap<GrainId, u8>, peers: &[PeerInfo]) {
-    edits.retain(|id, p| peers.iter().any(|x| x.device_id == *id && x.priority != *p));
-}
-
-/// Whether `peer` is this host. An empty node id never matches.
-pub fn is_this_device(peer: &PeerInfo, this_node_id: &str) -> bool {
-    !this_node_id.is_empty() && peer.node_id == this_node_id
+/// Drop the edits the ledger now agrees with, and those for devices no longer listed.
+pub fn prune_edits(edits: &mut HashMap<GrainId, u8>, devices: &[DeviceInfo]) {
+    edits.retain(|id, p| {
+        devices
+            .iter()
+            .any(|x| x.device_id == *id && x.priority != *p)
+    });
 }
 
 /// `input` trimmed, or `None` when nothing is left.
@@ -118,52 +102,9 @@ pub const TTL_CHOICES: [(&str, u64); 3] = [
     ("sapphire-ttl-week", 604_800),
 ];
 
-/// This host's name: the device-name default when founding a workgroup.
-///
-/// Not for joining — a join must repeat the name the invite was issued for.
-pub fn default_device_name() -> String {
-    ["HOSTNAME", "COMPUTERNAME"]
-        .iter()
-        .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "device".to_owned())
-}
-
 /// Whether `dir` is already a workspace of `app_name` (holds its `.{app_name}` marker).
 fn has_marker(dir: &Path, app_name: &str) -> bool {
     dir.join(format!(".{app_name}")).is_dir()
-}
-
-/// `name` made safe as one folder name on every platform: path separators and the
-/// characters Windows forbids become `-`, leading and trailing dots and spaces go, and
-/// nothing left becomes `workspace`.
-fn folder_name(name: &str) -> String {
-    let replaced: String = name
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
-            c if c.is_control() => '-',
-            c => c,
-        })
-        .collect();
-    let trimmed = replaced.trim_matches(|c| c == '.' || c == ' ');
-    if trimmed.is_empty() {
-        "workspace".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-/// Where "Bring to this host…" puts `workspace_name` when the user picked `picked`.
-///
-/// A picked folder that already is a workspace of `app_name` is used as it is; any other
-/// folder gets a new one inside it, named after the workspace — picking `~/Documents` must
-/// not turn all of `~/Documents` into a synced workspace.
-pub fn bring_target(picked: &Path, workspace_name: &str, app_name: &str) -> PathBuf {
-    if has_marker(picked, app_name) {
-        picked.to_owned()
-    } else {
-        picked.join(folder_name(workspace_name))
-    }
 }
 
 /// Where "Move…" puts the workspace at `root` when the user picked `picked`: a folder of
@@ -220,14 +161,14 @@ pub fn display_path(p: &Path) -> PathBuf {
     }
 }
 
-/// The message ids of the roles `peer` holds in any workspace, each named once: what its
+/// The message ids of the roles `device` holds in any workspace, each named once: what its
 /// device row shows.
-pub fn role_badges(peer: &PeerInfo, roles: &[WorkspaceRoles]) -> Vec<&'static str> {
+pub fn role_badges(device: GrainId, roles: &[WorkspaceRoles]) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if roles.iter().any(|r| r.primary == Some(peer.device_id)) {
+    if roles.iter().any(|r| r.primary == Some(device)) {
         out.push("sapphire-role-primary");
     }
-    if roles.iter().any(|r| r.secondary == Some(peer.device_id)) {
+    if roles.iter().any(|r| r.secondary == Some(device)) {
         out.push("sapphire-role-secondary");
     }
     out
@@ -249,57 +190,32 @@ pub fn display_name(entry: &CurrentWorkspace) -> String {
 
 // ── embedding ───────────────────────────────────────────────────────────────
 
-/// The embedding screen's status line, and whether it is a warning. The bridge's note
+/// The embedding screen's status line, and whether it is a warning. The server's note
 /// reaches the message as it wrote it.
-pub fn embedding_status(s: &EmbedSettingsResult) -> (Message, bool) {
-    let note = s.info.note.as_ref();
-    match (s.active, &s.info.model) {
-        (Some(slot), Some(model)) => {
+pub fn embedding_status(info: &EmbedInfoResult) -> (Message, bool) {
+    let note = info.note.as_ref();
+    match &info.model {
+        Some(model) => {
             let line = Message::new(if note.is_some() {
-                "sapphire-embedding-active-note"
+                "sapphire-embedding-with-note"
             } else {
-                "sapphire-embedding-active"
+                "sapphire-embedding-with"
             })
-            .arg("slot", slot.to_string())
             .arg("model", model.model.as_str())
             .arg("dimension", model.dimension)
-            .arg("loaded", if s.info.loaded { "yes" } else { "no" });
+            .arg("loaded", if info.loaded { "yes" } else { "no" });
             match note {
                 Some(n) => (line.arg("note", n.to_string()), true),
                 None => (line, false),
             }
         }
-        (Some(slot), None) => (
-            Message::new("sapphire-embedding-unrunnable").arg("slot", slot.to_string()),
-            true,
-        ),
-        (None, _) => {
+        None => {
             let off = match note {
                 Some(n) => Message::new("sapphire-embedding-off-note").arg("note", n.to_string()),
                 None => Message::new("sapphire-embedding-off"),
             };
-            (
-                off,
-                matches!(note, Some(sapphire_bridge_api::EmbedNote::Invalid(_))),
-            )
+            (off, matches!(note, Some(EmbedNote::Invalid(_))))
         }
-    }
-}
-
-/// A slot's three-way switch on this device, as message ids: `None` is Auto.
-pub const SWITCH_CHOICES: [(&str, Option<bool>); 3] = [
-    ("sapphire-switch-auto", None),
-    ("sapphire-switch-on", Some(true)),
-    ("sapphire-switch-off", Some(false)),
-];
-
-/// The message id of what Auto resolves to for `slot`, and why, for the label beside the
-/// switch.
-pub fn auto_resolution(s: &EmbedSettingsResult, slot: Slot) -> &'static str {
-    match slot {
-        Slot::Local if !s.avx2 => "sapphire-auto-off-no-avx2",
-        Slot::Local => "sapphire-auto-on",
-        Slot::Remote => "sapphire-auto-on",
     }
 }
 
@@ -307,7 +223,6 @@ pub fn auto_resolution(s: &EmbedSettingsResult, slot: Slot) -> &'static str {
 mod tests {
     use super::*;
     use sapphire_backend::protocol::{SyncStatusResult, Topology};
-    use sapphire_bridge_api::WorkspaceRoles;
     use std::path::{Path, PathBuf};
 
     fn entry(
@@ -377,49 +292,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn others_excludes_the_current_workspace_and_other_apps() {
-        let mine = GrainId::random();
-        let other = GrainId::random();
-        let foreign = GrainId::random();
-        let ledger = vec![
-            WorkgroupWorkspaceInfo {
-                workspace_id: mine,
-                app_name: "app".into(),
-                name: "mine".into(),
-            },
-            WorkgroupWorkspaceInfo {
-                workspace_id: other,
-                app_name: "app".into(),
-                name: "other".into(),
-            },
-            WorkgroupWorkspaceInfo {
-                workspace_id: foreign,
-                app_name: "journal".into(),
-                name: "j".into(),
-            },
-        ];
-        let current = entry("mine", Some(mine), true, SyncStatusResult::not_synced());
-        let left = others(&ledger, Some(&current), "app");
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].workspace_id, other);
-        assert_eq!(others(&ledger, None, "app").len(), 2);
-    }
-
-    fn peer(id: GrainId, priority: u8) -> PeerInfo {
-        PeerInfo {
+    fn peer(id: GrainId, priority: u8) -> DeviceInfo {
+        DeviceInfo {
             device_id: id,
             name: "desk".into(),
-            node_id: "aaaa".into(),
-            connected: true,
+            node_id: Some("aaaa".into()),
             priority,
-            availability: None,
+            retired_at: None,
+            this_device: false,
         }
     }
 
     /// One frame of the device row, as the view runs it: prune, show, record. `typed` is what
     /// the user dials in this frame, if anything. Returns the value shown.
-    fn frame(edits: &mut HashMap<GrainId, u8>, p: &PeerInfo, typed: Option<u8>) -> u8 {
+    fn frame(edits: &mut HashMap<GrainId, u8>, p: &DeviceInfo, typed: Option<u8>) -> u8 {
         prune_edits(edits, std::slice::from_ref(p));
         let shown = typed.unwrap_or(edits.get(&p.device_id).copied().unwrap_or(p.priority));
         record_edit(edits, p, shown);
@@ -447,10 +333,10 @@ mod tests {
             "outlives other changes"
         );
         assert_eq!(edits.get(&id), Some(&5));
-        // Once the bridge agrees, the edit is done.
+        // Once the ledger agrees, the edit is done.
         assert_eq!(frame(&mut edits, &peer(id, 5), None), 5);
         assert!(edits.is_empty());
-        // Dialling back to the bridge's value is no edit either.
+        // Dialling back to the ledger's value is no edit either.
         frame(&mut edits, &peer(id, 5), Some(7));
         frame(&mut edits, &peer(id, 5), Some(5));
         assert!(edits.is_empty());
@@ -462,27 +348,6 @@ mod tests {
         let mut edits = HashMap::from([(gone, 4), (kept, 4)]);
         prune_edits(&mut edits, &[peer(kept, 1)]);
         assert_eq!(edits, HashMap::from([(kept, 4)]));
-    }
-
-    #[test]
-    fn this_device_is_matched_by_node_id() {
-        let p = PeerInfo {
-            device_id: GrainId::random(),
-            name: "desk".into(),
-            node_id: "aaaa".into(),
-            connected: true,
-            priority: 1,
-            availability: None,
-        };
-        assert!(is_this_device(&p, "aaaa"));
-        assert!(!is_this_device(&p, "bbbb"));
-        assert!(!is_this_device(
-            &PeerInfo {
-                node_id: String::new(),
-                ..p
-            },
-            ""
-        ));
     }
 
     #[test]
@@ -508,38 +373,6 @@ mod tests {
         );
         let err = move_target(tmp.path(), Path::new("/")).unwrap_err();
         assert_eq!(err.id, "sapphire-move-unmovable");
-    }
-
-    #[test]
-    fn bring_target_nests_a_folder_named_after_the_workspace() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(
-            bring_target(tmp.path(), "Notes", "app"),
-            tmp.path().join("Notes")
-        );
-        assert_eq!(
-            bring_target(tmp.path(), "a/b\\c:d*e?f\"g<h>i|j", "app"),
-            tmp.path().join("a-b-c-d-e-f-g-h-i-j")
-        );
-        assert_eq!(
-            bring_target(tmp.path(), " ..x.. ", "app"),
-            tmp.path().join("x")
-        );
-        assert_eq!(
-            bring_target(tmp.path(), " . ", "app"),
-            tmp.path().join("workspace")
-        );
-        assert_eq!(
-            bring_target(tmp.path(), "", "app"),
-            tmp.path().join("workspace")
-        );
-    }
-
-    #[test]
-    fn bring_target_uses_a_picked_workspace_folder_as_is() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join(".app")).unwrap();
-        assert_eq!(bring_target(tmp.path(), "Notes", "app"), tmp.path());
     }
 
     #[test]
@@ -596,14 +429,6 @@ mod tests {
     #[test]
     fn role_badges_name_each_role_once() {
         let me = GrainId::random();
-        let p = PeerInfo {
-            device_id: me,
-            name: "a".into(),
-            node_id: String::new(),
-            connected: true,
-            priority: 1,
-            availability: None,
-        };
         let roles = vec![
             WorkspaceRoles {
                 workspace_id: GrainId::random(),
@@ -622,7 +447,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            role_badges(&p, &roles),
+            role_badges(me, &roles),
             vec!["sapphire-role-primary", "sapphire-role-secondary"]
         );
     }
@@ -680,35 +505,30 @@ mod tests {
 
     // ── embedding ───────────────────────────────────────────────────────────
 
-    fn embed_settings() -> sapphire_bridge_api::EmbedSettingsResult {
-        sapphire_bridge_api::EmbedSettingsResult {
-            avx2: true,
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn embedding_status_names_the_model_or_why_it_is_off() {
-        use sapphire_bridge_api::{EmbedInfoResult, EmbedModelInfo, EmbedNote};
+        use sapphire_backend::protocol::EmbedModelInfo;
 
-        let mut s = embed_settings();
-        s.info.note = Some(EmbedNote::NotConfigured);
+        let mut info = EmbedInfoResult {
+            note: Some(EmbedNote::NotConfigured),
+            ..EmbedInfoResult::default()
+        };
         assert_eq!(
-            embedding_status(&s),
+            embedding_status(&info),
             (
                 Message::new("sapphire-embedding-off-note").arg("note", "no model is configured"),
                 false
             )
         );
-        s.info.note = None;
+        info.note = None;
         assert_eq!(
-            embedding_status(&s),
+            embedding_status(&info),
             (Message::new("sapphire-embedding-off"), false)
         );
-        s.info.note = Some(EmbedNote::NotConfigured);
+        info.note = Some(EmbedNote::Invalid("x".into()));
+        assert!(embedding_status(&info).1, "bad settings warn");
 
-        s.active = Some(Slot::Remote);
-        s.info = EmbedInfoResult {
+        let info = EmbedInfoResult {
             enabled: true,
             model: Some(EmbedModelInfo {
                 model: "m".into(),
@@ -721,37 +541,15 @@ mod tests {
             loaded: true,
             note: Some(EmbedNote::KeyMissing),
         };
-        let (line, warn) = embedding_status(&s);
+        let (line, warn) = embedding_status(&info);
         assert!(warn);
         assert_eq!(
             line,
-            Message::new("sapphire-embedding-active-note")
-                .arg("slot", "remote")
+            Message::new("sapphire-embedding-with-note")
                 .arg("model", "m")
                 .arg("dimension", 8)
                 .arg("loaded", "yes")
                 .arg("note", "no API key is set for the remote model")
         );
-        s.active = Some(Slot::Local);
-        s.info.model = None;
-        assert_eq!(
-            embedding_status(&s),
-            (
-                Message::new("sapphire-embedding-unrunnable").arg("slot", "local"),
-                true
-            )
-        );
-    }
-
-    #[test]
-    fn auto_says_why_the_local_slot_is_off() {
-        let mut s = embed_settings();
-        assert_eq!(auto_resolution(&s, Slot::Local), "sapphire-auto-on");
-        s.avx2 = false;
-        assert_eq!(
-            auto_resolution(&s, Slot::Local),
-            "sapphire-auto-off-no-avx2"
-        );
-        assert_eq!(auto_resolution(&s, Slot::Remote), "sapphire-auto-on");
     }
 }

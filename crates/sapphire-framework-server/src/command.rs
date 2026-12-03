@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use corundum_framework_service::{Environment, ServiceCommand, SystemManager};
 use sapphire_backend::protocol as proto;
-use sapphire_bridge_client::BridgeClient;
 use sapphire_ipc::{ClientInfo, Endpoint};
 
 use crate::AppServer;
@@ -464,8 +463,7 @@ async fn run_bridge_update(
 ///
 /// `init`, `select`, `sync`, `move` and `remove` go to the app's server over IPC,
 /// because the server owns the marker directories, the sync ids and which workspace it
-/// serves; `show` asks the server for its workspace and then the bridge for the workgroup's
-/// ledger. `join` pairs with a member and places the workspace here.
+/// serves; `show` asks the server for its workspace. `join` pairs with a member and places the workspace here.
 #[derive(Debug, clap::Subcommand)]
 pub enum WorkspaceCommand {
     /// Create this app's workspace home in the given directory, and switch the server to it.
@@ -1011,56 +1009,15 @@ async fn workspace_remove(app: &'static str, version: &'static str, delete: bool
     Ok(0)
 }
 
-/// `workspace show`: the server's workspace, then the workgroup's workspaces of this app.
-///
-/// The workgroup's ledger is the bridge's to answer, and the bridge being down is not the
-/// server half's failure: the ledger's absence is one line, and the exit is the server
-/// half's.
+/// `workspace show`: the workspace the server serves.
 async fn workspace_show(app: &'static str, version: &'static str) -> Result<i32> {
     let Some(client) = connect_app(app, version).await? else {
         return Ok(1);
     };
     let mut out = String::new();
-    let code = render_workspace_show(Arc::new(client), app, &mut out).await?;
+    let code = render_workspace(&client, &mut out).await?;
     for line in out.lines() {
         println!("{line}");
-    }
-    Ok(code)
-}
-
-/// [`workspace_show`]'s text, over one connection to the app's server.
-///
-/// The workgroup half goes through the same connection, relayed to the bridge. Public so
-/// the integration tests can capture it.
-#[doc(hidden)]
-pub async fn render_workspace_show(
-    client: Arc<sapphire_ipc::Client>,
-    app: &str,
-    out: &mut String,
-) -> Result<i32> {
-    let code = render_workspace(&client, out).await?;
-    let bridge = BridgeClient::relayed(client, sapphire_ipc::runtime_dir()?);
-    let workspaces = match bridge.workspaces().await {
-        Ok(workspaces) => workspaces,
-        Err(sapphire_ipc::Error::NotRunning(_)) => {
-            writeln!(out, "no sapphire-bridge is running")
-                .expect("writing to a String cannot fail");
-            return Ok(code);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let mine: Vec<_> = workspaces
-        .workspaces
-        .into_iter()
-        .filter(|w| w.app_name == app)
-        .collect();
-    if !mine.is_empty() {
-        writeln!(out).expect("writing to a String cannot fail");
-        writeln!(out, "in the workgroup:").expect("writing to a String cannot fail");
-        for workspace in mine {
-            writeln!(out, "{} {}", workspace.name, workspace.workspace_id)
-                .expect("writing to a String cannot fail");
-        }
     }
     Ok(code)
 }

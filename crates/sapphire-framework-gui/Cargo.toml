@@ -2,7 +2,7 @@
 name = "sapphire-framework-gui"
 version.workspace = true
 edition.workspace = true
-description = "Shared egui components for sapphire-framework apps (workspace, workgroup and device management)"
+description = "Shared egui components for sapphire-framework apps (workspace, device and settings management)"
 license.workspace = true
 repository.workspace = true
 keywords = ["gui", "egui", "workspace", "local-first"]
@@ -21,9 +21,7 @@ eframe = [
     "corundum-framework-gui/single-instance",
     "tokio/rt-multi-thread",
 ]
-# `mobile::run_android` (and later iOS): the window, with the bridge and the app server
-# hosted in this process over the in-process IPC carrier.
-# Sapphire Bridge's window in a cargo-packager package: its first run (welcome, keep running in the
+# An app's window in a cargo-packager package: its first run (keep running in the
 # background) and About's service row and updates.
 package = [
     "eframe",
@@ -44,29 +42,30 @@ explorer = [
     "corundum-framework-gui/image-preview",
     "corundum-framework-gui/pdf-preview",
 ]
+# `mobile::run_android` (and later iOS): the window, with the app server hosted in this
+# process over the in-process IPC carrier.
 mobile = [
     "eframe",
     "corundum-framework-gui/android",
     "dep:sapphire-framework-server",
-    "dep:sapphire-framework-bridge",
-    "sapphire-framework-bridge/node",
 ]
 
 [dependencies]
 sapphire-backend = { package = "sapphire-framework-backend", version = "0.29.2", path = "../sapphire-framework-backend", default-features = false }
 sapphire-bridge-api = { package = "sapphire-framework-bridge-api", version = "4.0.0", path = "../sapphire-framework-bridge-api" }
-sapphire-bridge-client = { package = "sapphire-framework-bridge-client", version = "0.29.2", path = "../sapphire-framework-bridge-client" }
 sapphire-ipc = { package = "sapphire-framework-ipc", version = "0.29.2", path = "../sapphire-framework-ipc" }
 # `service_exe`: the executable a single-binary desktop app registers as its own server.
 # The look shared with asteria: the frame, the fonts, the icons and the settings screen
 # (#318). Lives in its own repository (sapphire-turtle/corundum-framework). `serde` for its
-# store: the look in effect, kept on the device for the next start (#347).
-corundum-framework-gui = { workspace = true, features = ["serde", "keys"] }
-# The bridge's directory, for its log files (the bridge's window).
+# store: the look in effect, kept on the device for the next start (#347). `qr-code` for an
+# invite's ticket, which a phone scans.
+corundum-framework-gui = { workspace = true, features = ["serde", "keys", "qr-code"] }
+# The window's single-instance lock and app-menu entry in a package, and the explorer's
+# pending edits.
 corundum-framework-platform.workspace = true
-# The program the bridge's service starts, beside which Sapphire Bridge's window is.
+# The program the app server's service starts: the running one, or the AppImage it runs from.
 corundum-framework-service.workspace = true
-# The package's updater and the binary's release, for the bridge window's About (`package`).
+# The package's updater and the binary's release, for About (`package`).
 corundum-framework-package = { version = "0.13.1", features = ["service"], optional = true }
 corundum-framework-update = { version = "0.13.1", default-features = false, optional = true }
 # The organization's update key, `package::UPDATE_PUBKEY`.
@@ -79,7 +78,6 @@ eframe = { version = "0.37", optional = true }
 # window's own (`eframe`). Already in the graph through sapphire-backend.
 sapphire-workspace = { package = "sapphire-framework-workspace", version = "0.29.2", path = "../sapphire-framework-workspace", default-features = false }
 sapphire-framework-server = { version = "0.29.2", path = "../sapphire-framework-server", default-features = false, features = ["redb-store"], optional = true }
-sapphire-framework-bridge = { version = "0.29.2", path = "../sapphire-framework-bridge", optional = true }
 grain-id.workspace = true
 # The status bar shows when edits reached a peer, in the host's time zone.
 jiff = { workspace = true, features = ["tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
@@ -89,7 +87,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 corundum-framework-package = { version = "0.13.1", features = ["service", "test-support"] }
-sapphire-framework-bridge = { path = "../sapphire-framework-bridge", features = ["test-util"] }
 sapphire-framework-server = { path = "../sapphire-framework-server", features = ["test-util"] }
 sapphire-workspace = { package = "sapphire-framework-workspace", path = "../sapphire-framework-workspace", default-features = false }
 tempfile = "3"

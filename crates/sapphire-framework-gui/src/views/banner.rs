@@ -1,33 +1,22 @@
 use sapphire_backend::protocol::ReleaseInfo;
 
-use crate::client::{Command, CommandError, CommandOutput, Conn, ServerState, ServiceTarget};
+use crate::client::{Command, CommandError, CommandOutput, Conn, ServerState};
 
 use super::{ViewCtx, backend_error, error_line, register};
 use crate::i18n::Message;
 use corundum_framework_gui::tr;
 
-/// The status line: is the bridge up, is the app server up. The shell shows it when
-/// something is wrong ([`Health::Problem`](crate::Health::Problem)), and Settings shows it
-/// under About.
+/// The status line: is the app server up. The shell shows it when something is wrong
+/// ([`Health::Problem`](crate::Health::Problem)), and Settings shows it under About.
 #[derive(Default)]
 pub struct ServiceStatusBanner {
-    /// In Sapphire Bridge's own window: the bridge's row only.
-    bridge_only: bool,
     error: Option<Message>,
     /// The command the last install failure says to run by hand.
     manual: Option<String>,
 }
 
 impl ServiceStatusBanner {
-    /// The banner of Sapphire Bridge's own window, which has no app server.
-    pub fn bridge_only() -> ServiceStatusBanner {
-        ServiceStatusBanner {
-            bridge_only: true,
-            ..ServiceStatusBanner::default()
-        }
-    }
-
-    /// Render. Returns a [`Command::ServiceInstall`] when a start button is clicked.
+    /// Render. Returns a [`Command::ServiceInstall`] when the start button is clicked.
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &ViewCtx) -> Option<Command> {
         register(ui);
         let mut out = None;
@@ -39,48 +28,21 @@ impl ServiceStatusBanner {
             return None;
         }
         let ctx = ui.ctx().clone();
-        let mut bridge = describe(&ctx, &cx.snapshot.bridge, |b| {
-            format!("v{}", b.status.version)
-        });
-        if !crate::health::bridge_needed(cx.snapshot) && !matches!(cx.snapshot.bridge, Conn::Up(_))
-        {
-            // Not a fault: the workspace is not synced (see `Health`).
-            bridge = tr!(&ctx, "sapphire-banner-sync-only", state = bridge);
-        }
         let server = describe(&ctx, &cx.snapshot.server, |s| {
             format!("v{}", s.info.version.clone().unwrap_or_default())
         });
         ui.horizontal_wrapped(|ui| {
-            for (label, state, absent, target) in [
-                (
-                    "sapphire-bridge",
-                    &bridge,
-                    matches!(cx.snapshot.bridge, Conn::Absent),
-                    ServiceTarget::Bridge,
-                ),
-                (
-                    cx.app_name,
-                    &server,
-                    matches!(cx.snapshot.server, Conn::Absent),
-                    ServiceTarget::App,
-                ),
-            ] {
-                if self.bridge_only && target == ServiceTarget::App {
-                    continue;
-                }
-                ui.strong(label);
-                ui.label(state);
-                if absent
-                    && ui
-                        .add_enabled(
-                            !cx.busy,
-                            egui::Button::new(tr!(ui, "sapphire-banner-install")),
-                        )
-                        .clicked()
-                {
-                    out = Some(Command::ServiceInstall(target));
-                }
-                ui.separator();
+            ui.strong(cx.app_name);
+            ui.label(&server);
+            if matches!(cx.snapshot.server, Conn::Absent)
+                && ui
+                    .add_enabled(
+                        !cx.busy,
+                        egui::Button::new(tr!(ui, "sapphire-banner-install")),
+                    )
+                    .clicked()
+            {
+                out = Some(Command::ServiceInstall);
             }
         });
         if let Some(release) = available_release(&cx.snapshot.server) {
@@ -157,8 +119,8 @@ mod tests {
     #[test]
     fn the_manual_command_is_what_follows_run() {
         assert_eq!(
-            manual_command(r"access denied; run: C:\x\sapphire-bridge.exe service install"),
-            Some(r"C:\x\sapphire-bridge.exe service install")
+            manual_command(r"access denied; run: C:\x\sapphire-notes.exe service install"),
+            Some(r"C:\x\sapphire-notes.exe service install")
         );
         assert_eq!(
             manual_command("/a/b was not found; run: /a/b service install\n"),
@@ -169,17 +131,7 @@ mod tests {
     }
 
     fn server(update: Option<sapphire_backend::protocol::UpdateStatus>) -> Conn<ServerState> {
-        Conn::Up(ServerState {
-            info: sapphire_backend::protocol::StatusReport {
-                running: true,
-                version: Some("0.19.0".into()),
-                pid: Some(1),
-                managed_by: None,
-                app: vec![],
-            },
-            current: None,
-            update,
-        })
+        Conn::Up(ServerState::for_tests(None, update))
     }
 
     #[test]

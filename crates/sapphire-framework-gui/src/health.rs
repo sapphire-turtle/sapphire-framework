@@ -2,16 +2,16 @@
 
 use crate::client::{Conn, Snapshot};
 
-/// How the bridge and the app server are doing, as the shell shows it.
+/// How the app server is doing, as the shell shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Health {
     /// The first refresh has not finished.
     Connecting,
-    /// Everything the app needs answers.
+    /// The app server answers.
     Healthy,
-    /// Everything answers, and the app server found a newer release.
+    /// It answers, and it found a newer release.
     UpdateAvailable,
-    /// A process the app needs is missing or failing: the shell shows the status banner.
+    /// It is missing or failing: the shell shows the status banner.
     Problem,
 }
 
@@ -24,9 +24,6 @@ impl Health {
         let Conn::Up(server) = &snapshot.server else {
             return Health::Problem;
         };
-        if bridge_needed(snapshot) && !matches!(snapshot.bridge, Conn::Up(_)) {
-            return Health::Problem;
-        }
         match &server.update {
             Some(update) if update.enabled && update.update_available => Health::UpdateAvailable,
             _ => Health::Healthy,
@@ -34,50 +31,15 @@ impl Health {
     }
 }
 
-/// Whether the app needs the bridge right now.
-///
-/// The bridge carries sync. A workspace that is selected and not synced does not need it,
-/// so its absence is not a problem then — only what sync, the workgroup and embedding
-/// screens offer waits for it. Until the server says which workspace it serves (or while
-/// it serves none), the answer is yes: choosing a workspace may mean joining one.
-impl Health {
-    /// The health of Sapphire Bridge's own window, which has no app server: the bridge's.
-    pub fn of_bridge(snapshot: &Snapshot) -> Health {
-        if !snapshot.fetched {
-            Health::Connecting
-        } else if matches!(snapshot.bridge, Conn::Up(_)) {
-            Health::Healthy
-        } else {
-            Health::Problem
-        }
-    }
-}
-
-pub fn bridge_needed(snapshot: &Snapshot) -> bool {
-    match snapshot.server.up().and_then(|s| s.current.as_ref()) {
-        Some(current) => current.sync.enabled,
-        None => true,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::ServerState;
-    use sapphire_backend::protocol::{
-        CurrentWorkspace, StatusReport, SyncStatusResult, UpdateStatus,
-    };
+    use sapphire_backend::protocol::{CurrentWorkspace, SyncStatusResult, UpdateStatus};
 
     fn server(sync: Option<bool>, update: Option<UpdateStatus>) -> Conn<ServerState> {
-        Conn::Up(ServerState {
-            info: StatusReport {
-                running: true,
-                version: Some("1".into()),
-                pid: Some(1),
-                managed_by: None,
-                app: vec![],
-            },
-            current: sync.map(|enabled| CurrentWorkspace {
+        Conn::Up(ServerState::for_tests(
+            sync.map(|enabled| CurrentWorkspace {
                 root: "/x/notes".into(),
                 reachable: true,
                 workspace_id: None,
@@ -87,13 +49,12 @@ mod tests {
                 },
             }),
             update,
-        })
+        ))
     }
 
     fn snapshot(server: Conn<ServerState>) -> Snapshot {
         Snapshot {
             fetched: true,
-            bridge: Conn::Absent,
             server,
         }
     }
@@ -113,24 +74,10 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_bridge_is_fine_while_the_workspace_is_not_synced() {
-        let s = snapshot(server(Some(false), None));
-        assert!(!bridge_needed(&s));
-        assert_eq!(Health::of(&s), Health::Healthy);
-    }
-
-    #[test]
-    fn a_missing_bridge_is_a_problem_while_syncing_or_without_a_workspace() {
-        assert_eq!(
-            Health::of(&snapshot(server(Some(true), None))),
-            Health::Problem
-        );
-        assert_eq!(Health::of(&snapshot(server(None, None))), Health::Problem);
-        let incompatible = Snapshot {
-            bridge: Conn::Incompatible("update sapphire-bridge".into()),
-            ..snapshot(server(Some(true), None))
-        };
-        assert_eq!(Health::of(&incompatible), Health::Problem);
+    fn a_running_server_is_healthy_synced_or_not() {
+        for sync in [None, Some(false), Some(true)] {
+            assert_eq!(Health::of(&snapshot(server(sync, None))), Health::Healthy);
+        }
     }
 
     #[test]
@@ -144,11 +91,6 @@ mod tests {
         assert_eq!(
             Health::of(&snapshot(server(Some(false), Some(update.clone())))),
             Health::UpdateAvailable
-        );
-        // A problem outranks it.
-        assert_eq!(
-            Health::of(&snapshot(server(Some(true), Some(update)))),
-            Health::Problem
         );
     }
 }

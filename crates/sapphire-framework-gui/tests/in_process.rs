@@ -1,5 +1,5 @@
-//! The phone's topology on a desktop: the bridge, the app server and the GUI's client in one
-//! process, over the in-process carrier — no socket anywhere.
+//! The phone's topology on a desktop: the app server and the GUI's client in one process,
+//! over the in-process carrier — no socket anywhere.
 //!
 //! Its own test binary, because the carrier is chosen per process.
 
@@ -7,10 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sapphire_framework_bridge::{Bridge, BridgeDir, LoopbackNetwork, NetConfig};
 use sapphire_framework_gui::client::*;
+use sapphire_framework_server::AppServer;
 use sapphire_framework_server::sync::testing::lone_runtime;
-use sapphire_framework_server::{AppServer, BridgeConnector};
 use sapphire_ipc::{Carrier, Endpoint};
 use sapphire_workspace::{AppContext, AppKind};
 
@@ -19,7 +18,6 @@ const APP: AppIdentity = AppIdentity {
     app_name: "sapphire-inproc",
     version: "0.0.0",
 };
-const NODE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
 async fn wait<F, Fut>(mut check: F)
 where
@@ -58,7 +56,7 @@ fn sockets_under(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_gui_client_sees_bridge_and_server_without_sockets() {
+async fn a_gui_client_sees_the_server_without_sockets() {
     sapphire_ipc::set_carrier(Carrier::InProcess);
     let tmp = tempfile::tempdir().unwrap();
     for (var, cat) in [("CACHE", "cache"), ("DATA", "data"), ("CONFIG", "config")] {
@@ -70,28 +68,13 @@ async fn a_gui_client_sees_bridge_and_server_without_sockets() {
     let run = tmp.path().join("run");
     let endpoints = Endpoints {
         app: Endpoint::in_dir(APP.app_name, run.clone()),
-        bridge: Endpoint::in_dir("bridge", run.clone()),
     };
-    let control = Endpoint::in_dir("bridge", run.clone());
 
-    // The bridge.
-    let net = LoopbackNetwork::new();
-    let bridge = Bridge::new(
-        BridgeDir::at(tmp.path().join("bridge")).unwrap(),
-        Arc::new(net.transport(NODE)),
-        "0.0.0",
-    )
-    .unwrap()
-    .control_endpoint(control.clone())
-    .data_endpoint(Endpoint::in_dir("bridge-data", run.clone()));
-    tokio::spawn(async move { Arc::new(bridge).run_shared(NetConfig::default()).await });
-
-    // The app server, reaching the bridge the way a phone's does, without signal handlers.
+    // The app server, as a phone's runs, without signal handlers.
     let runtime = lone_runtime(&CTX, &run.join("node"));
     let server = AppServer::new(&CTX, "0.0.0")
         .endpoint(endpoints.app.clone())
         .signals(false)
-        .bridge_connector(BridgeConnector::at(control, "test", "0.0.0"))
         .sync(runtime);
     tokio::spawn(async move { server.run().await });
 
@@ -102,28 +85,21 @@ async fn a_gui_client_sees_bridge_and_server_without_sockets() {
             app: APP,
             endpoints,
             service_exes: ServiceExes {
-                bridge: PathBuf::from("/nonexistent/bridge"),
                 app: PathBuf::from("/nonexistent/app"),
             },
             refresh: Duration::from_millis(100),
             fetch_timeout: Duration::from_secs(5),
             command_timeout: Duration::from_secs(30),
             install_timeout: Duration::from_secs(300),
-            mode: ClientMode::App,
-            bridge_pages: BridgePages::InApp,
         },
         Arc::new(|| {}),
     );
-    wait(|| async {
-        let s = client.snapshot();
-        s.bridge.up().is_some() && s.server.up().is_some()
-    })
-    .await;
+    wait(|| async { client.snapshot().server.up().is_some() }).await;
 
-    // A command that goes through the bridge's control plane works too.
-    let id = client.send(Command::WorkgroupCreate {
-        name: "home".into(),
-        device_name: "phone".into(),
+    // A command works too: a workspace, synced.
+    let id = client.send(Command::WorkspaceInit {
+        dir: tmp.path().join("notes"),
+        sync: true,
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     let result = loop {

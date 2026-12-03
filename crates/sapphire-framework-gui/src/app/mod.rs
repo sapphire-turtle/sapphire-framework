@@ -1,7 +1,6 @@
 //! [`run`]: a sapphire app's desktop window, started the same way for every app.
 //!
-//! Every desktop app is a pure client of its app server, which relays the bridge, so they
-//! all start alike: the framework's logging, a panic hook that explains a lost GPU device,
+//! Every desktop app is a pure client of its app server, so they all start alike: the framework's logging, a panic hook that explains a lost GPU device,
 //! a tokio runtime, the app's directories, a [`FrameworkClient`] whose "install & start"
 //! registers the window's own binary as the app server (it carries `serve`), and
 //! corundum-framework-gui's window (eframe on wgpu, with a backend that works on the host),
@@ -119,7 +118,7 @@ pub struct AppSetup<'a> {
     pub cc: &'a eframe::CreationContext<'a>,
     /// The runtime the clients run on. [`run`] keeps it alive until the window closes.
     pub runtime: tokio::runtime::Handle,
-    /// The client of the bridge and the app server, for the framework's views.
+    /// The client of the app server, for the framework's views.
     pub framework: FrameworkClient,
     /// Wakes the window: give it to a client of the app's own methods.
     pub repaint: Arc<dyn Fn() + Send + Sync>,
@@ -144,8 +143,7 @@ pub fn install_logging(app: AppIdentity) {
 /// Open the app's window and run it until it closes.
 ///
 /// `create` builds the app once the window exists. Nothing is started that outlives the
-/// window: the app server and the bridge are service-managed, and the client only talks
-/// to them.
+/// window: the app server is service-managed, and the client only talks to it.
 pub fn run(
     options: AppOptions,
     create: impl FnOnce(AppSetup<'_>) -> Box<dyn eframe::App>,
@@ -222,15 +220,13 @@ pub fn run(
 fn client_config(app: AppIdentity) -> std::io::Result<ClientConfig> {
     let mut config = ClientConfig::new(app)?;
     config.service_exes = ServiceExes::single_binary()?;
-    // A desktop app sends the user to Sapphire Bridge's own window for the bridge's pages.
-    config.bridge_pages = crate::client::BridgePages::Linked;
     Ok(config)
 }
 
 /// corundum's store in the app's config directory (honouring `SAPPHIRE_<APP>_CONFIG_DIR`):
 /// the look last applied ([`Settings::follow_theme`](crate::Settings::follow_theme) keeps
 /// it), which the window installs before the first frame, so the app opens in it before the
-/// bridge answers, or without one.
+/// server answers, or without one.
 pub(crate) fn corundum_store(dirs: &sapphire_workspace::AppContext) -> Store {
     Store::at(dirs.config_dir().join(store::FILE_NAME))
 }
@@ -277,18 +273,6 @@ fn desktop_log_filter(app_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_desktop_window_links_to_sapphire_bridge() {
-        let app = AppIdentity {
-            app_name: "linktest",
-            version: "0.0.0",
-        };
-        assert_eq!(
-            super::client_config(app).unwrap().bridge_pages,
-            crate::client::BridgePages::Linked
-        );
-    }
-
     use super::*;
 
     #[test]
@@ -334,10 +318,5 @@ mod tests {
         let config = client_config(app).unwrap();
         let exe = std::env::current_exe().unwrap();
         assert_eq!(config.service_exes.app, exe);
-        let bridge = format!("sapphire-bridge{}", std::env::consts::EXE_SUFFIX);
-        assert_eq!(
-            config.service_exes.bridge,
-            exe.parent().unwrap().join(bridge)
-        );
     }
 }

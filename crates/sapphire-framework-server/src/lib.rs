@@ -71,7 +71,7 @@ mod update;
 pub use command::{
     AppConfigCommand, AppScopeFlags, AppUpdateArgs, DeviceCommand, FrameworkCommand,
     LegacyExternalDevice, StatusReport, StatusRow, WorkspaceCommand, WorkspaceSyncCommand,
-    render_workspace, update_bridge,
+    render_workspace,
 };
 pub use config::{
     HttpConfig, HttpMcpConfig, HttpMetricsConfig, SERVER_CONFIG_FILE, ServerConfig, UpdateConfig,

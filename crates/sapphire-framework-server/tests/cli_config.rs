@@ -557,8 +557,8 @@ async fn update_goes_on_past_a_broken_config_file() {
     let file = host.config_dir().join("config.toml");
     std::fs::write(&file, "this is = = not toml\n").unwrap();
 
-    // `--no-bridge`, and no releases named: nothing reaches the network.
-    let run = host.cli(&["update", "--check", "--no-bridge"], None).await;
+    // No releases named: nothing reaches the network.
+    let run = host.cli(&["update", "--check"], None).await;
     assert!(
         run.err.contains("warning: could not read") && names(&run.err, &file),
         "one warning naming the file: {run:?}"

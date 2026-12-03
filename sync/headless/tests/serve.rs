@@ -28,8 +28,7 @@ use sapphire_sync_core::framework::workspace::AppKind;
 /// Everything one test needs: the env overrides and their guard.
 ///
 /// The three `SAPPHIRE_SYNC_*` vars route `CTX.init` into the scratch tree,
-/// `SAPPHIRE_RUNTIME_DIR` routes the IPC endpoints (and the bridge endpoint)
-/// into it.
+/// `SAPPHIRE_RUNTIME_DIR` routes the IPC endpoints into it.
 struct Env {
     previous: [(&'static str, Option<std::ffi::OsString>); 4],
 }
@@ -186,7 +185,7 @@ async fn status_against_a_running_server_prints_running_true() {
     let tmp = tempfile::tempdir().unwrap();
     let env = Env::set(tmp.path());
 
-    // The app's real startup, in-process: init, bridge, build, run.
+    // The app's real startup, in-process: init, sync, build, run.
     CTX.init(AppKind::Server);
     let runtime = lone_runtime(&CTX, &tmp.path().join("node"));
     let server = AppServer::new(&CTX, env!("CARGO_PKG_VERSION"))

@@ -6,8 +6,8 @@
 //! (`sapphire_sync_cli::run`), so the service manager can start it as it starts
 //! `sapphire-sync`.
 //!
-//! The window is a pure client: it talks to the service-managed `sapphire-sync serve` and
-//! `sapphire-bridge` over IPC and never starts either itself. Closing the window does not
+//! The window is a pure client: it talks to the service-managed `sapphire-sync serve` over IPC
+//! and never starts it itself. Closing the window does not
 //! stop sync. The Files screen is the synced folder in an explorer: moves, renames and
 //! trashing, undone with Ctrl+Z, and the picked file's preview in the side pane; Settings ›
 //! History undoes a change from the list.
@@ -167,30 +167,10 @@ fn main() -> eframe::Result<()> {
     }
 }
 
-/// `update` in the package: `sapphire-bridge` first (unless `--no-bridge`), as the package's
-/// own update ends this process, then the package through its updater. The exit code.
+/// `update` in the package, through the package's updater. The exit code.
 #[cfg(feature = "package")]
 fn package_update(args: &sapphire_framework::server::AppUpdateArgs) -> i32 {
-    let bridge = if args.no_bridge {
-        0
-    } else {
-        match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(runtime) => runtime
-                .block_on(sapphire_framework::server::update_bridge(&args.update))
-                .unwrap_or_else(|err| {
-                    eprintln!("sapphire-bridge: {err}");
-                    1
-                }),
-            Err(err) => {
-                eprintln!("sapphire-sync: {err}");
-                1
-            }
-        }
-    };
-    let own = match package::APP_PACKAGE.updater() {
+    match package::APP_PACKAGE.updater() {
         Some(updater) => package::APP_PACKAGE.update(
             &updater,
             args.update.check,
@@ -198,8 +178,7 @@ fn package_update(args: &sapphire_framework::server::AppUpdateArgs) -> i32 {
             std::time::Duration::from_secs(5 * 60),
         ),
         None => 1,
-    };
-    own.max(bridge)
+    }
 }
 
 fn window() -> eframe::Result<()> {

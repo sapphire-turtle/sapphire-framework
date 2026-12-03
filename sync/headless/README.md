@@ -12,16 +12,15 @@ name.
 
 ```sh
 # Linux, macOS
-curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.sh | sh -s -- bridge sync
+curl -fsSL https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.sh | sh -s -- sync
 ```
 
 ```powershell
 # Windows
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.ps1))) bridge sync
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sapphire-turtle/sapphire-framework/main/install/install.ps1))) sync
 ```
 
-This installs `sapphire-sync` and `sapphire-bridge`, which it syncs through, into
-`~/.local/bin`, checking each download's SHA-256 and signature first.
+This installs `sapphire-sync` into `~/.local/bin`, checking each download's SHA-256 and signature first.
 
 ### From crates.io
 

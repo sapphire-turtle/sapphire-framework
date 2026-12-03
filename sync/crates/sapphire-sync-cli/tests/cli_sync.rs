@@ -184,7 +184,7 @@ async fn disable_unregisters_drops_the_row_and_reenables_with_the_same_id() {
     );
 
     // Disable through the app's own dispatch, over IPC to this server: the
-    // workspace's registration leaves the bridge, and its row goes.
+    // workspace stops syncing, and its row goes.
     let code = sync::dispatch(cli::SyncCommand {
         command: cli::SyncSubcommand::Disable,
     })

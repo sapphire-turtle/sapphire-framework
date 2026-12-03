@@ -495,7 +495,7 @@ MCP はフレームワークの基本機能で、アプリはファサード fea
 
 フレームワークのツールは CLI の共通語彙から、エージェントに渡してよい読み取り系だけを取る:
 `status` / `workspace_show` / `workspace_search` / `workspace_read_file` / `workspace_list_dir` /
-`workgroup_show` / `device_list`。接続権限やワークスペースの所在を変えるもの（`device invite` /
+`device_list`。接続権限やワークスペースの所在を変えるもの（`device invite` /
 `retire`、`api-key`、`workspace join`、`workspace select` / `move` / `remove`、`service`）は
 人間が CLI で行う。ファイルの書き込み（`workspace_write_file` / `append_file` / `delete_file`）は
 `workspace_write_tools()` として別にし、アプリが選んで足す — journal の front matter のように

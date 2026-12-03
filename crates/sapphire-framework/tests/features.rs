@@ -52,7 +52,12 @@ fn native_includes_what_a_host_needs() {
         .lines()
         .find(|l| l.starts_with("native ="))
         .expect("a native feature");
-    for part in ["workspace", "backend", "server", "bridge"] {
+    for part in ["workspace", "backend", "server", "p2p"] {
         assert!(line.contains(part), "native is missing {part}: {line}");
     }
+    // #442: a host's app server syncs on its own; nothing native reaches a bridge.
+    assert!(
+        !line.contains("bridge"),
+        "native still pulls the bridge: {line}"
+    );
 }

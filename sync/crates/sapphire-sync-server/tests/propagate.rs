@@ -4,7 +4,7 @@
 //! included by path — only top-level `tests/*.rs`
 //! files are discovered by cargo and a nested `tests/e2e/` is not). The scenario:
 //! enable sync on both hosts, then make one edit at a time and watch it cross the whole
-//! stack — client → app server → bridge → peer bridge → peer app server → files — with
+//! stack — client → app server → peer app server → files — with
 //! a poll per edit:
 //!
 //! 1. a file written on host A appears under host B's root;

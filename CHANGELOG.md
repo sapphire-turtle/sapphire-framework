@@ -22,6 +22,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `sapphire-bridge-desktop` (Sapphire Bridge's window and package) is gone, ahead of the rest of the bridge: nothing in the apps links to it any more. `sapphire-bridge` (headless) still builds until step 6.
 - `gui.theme.*` and `gui.locale` are the app server's settings (#442, step 4): the workspace's (`{root}/.<app>/config.toml`, synced), which a device may override in `<config dir>/config.toml`. The Appearance page's tabs are the workspace's and the device's. What was set on the bridge does not carry over. `config.*` is the app server's alone: the relay (`BridgeConnector`, `AppServer::bridge_connector`, the relayed `bridge.*` and `embed.settings` methods) is gone, `<app> config` loses `--workgroup`, and `workspace show` no longer lists the workgroup's workspaces. `sync::testing::StubBridge` is gone.
 
+- What only the apps still reached the bridge through is gone (#442, step 5): the MCP tool `workgroup_show` (with `ToolContext::bridge` and `mcp::Error::Bridge`), `update_bridge` and `update --no-bridge` (`AppUpdateArgs::no_bridge`): an app's `update` updates the app alone. The facade's `native` no longer takes `bridge`. sapphire-sync syncs on its own and its package no longer updates a bridge.
+
 ### Added
 
 - Settings › Devices lists the workspace's ledger with each device's connection, roles and priority, retires and restores devices, and shows an invite's ticket as a QR code too. Settings › Network is the `Network` section's page. Settings › Embedding says what the app server embeds with (`embed.info`), above the `Embedding` section's page. Settings › Workspace joins a workspace with a ticket.

@@ -58,7 +58,7 @@ metrics = ["http", "sapphire-framework-server/metrics"]
 frontmatter = ["dep:sapphire-framework-frontmatter"]
 
 # Everything usable on a native host.
-native = ["workspace", "backend", "server", "p2p", "bridge", "registry", "service"]
+native = ["workspace", "backend", "server", "p2p", "registry", "service"]
 
 # ── store passthrough (apply to whichever crates are enabled) ───────────────
 redb-store = [

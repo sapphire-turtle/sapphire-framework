@@ -60,7 +60,7 @@ async fn dispatch(command: AppCommand, edition: Edition) -> anyhow::Result<()> {
         }
         // `serve` is the server the service manager starts (`service_spec` is
         // `["serve"]`), so it must get the sync-mounted server, not the
-        // one-shot one. This is the only place the bridge is opened. The
+        // one-shot one. This is the only place a node is bound. The
         // framework builds it again on every in-place restart.
         AppCommand::Framework(FrameworkCommand::Serve) => {
             let exe = std::env::current_exe()?;
@@ -83,9 +83,9 @@ async fn dispatch(command: AppCommand, edition: Edition) -> anyhow::Result<()> {
     }
 }
 
-/// Every framework verb but `serve`. One-shots dispatch against a bridge-less
+/// Every framework verb but `serve`. One-shots dispatch against a sync-less
 /// server — `status` on a host without a running server must say the
-/// framework's "no … server is running", not a bridge error — and the exit
+/// framework's "no … server is running" — and the exit
 /// code is the process's. The app has no settings of its own (`()`).
 async fn oneshot(command: FrameworkCommand, edition: Edition) -> anyhow::Result<()> {
     let code = command

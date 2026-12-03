@@ -95,15 +95,14 @@ fn the_api_key_commands_parse() {
     }
 }
 
-/// Workgroups and the embedding settings are `sapphire-bridge`'s since
-/// sapphire-framework 0.24; the app no longer re-exports them. (`device` is the
-/// app's again: its workspace's ledger, #442.)
+/// Workgroups are gone with the bridge (#442), and the embedding settings are `config`'s.
+/// (`device` is the app's: its workspace's ledger.)
 #[test]
 fn the_bridges_verbs_are_not_the_apps() {
     for args in [["workgroup", "list"], ["embedding", "show"]] {
         assert!(
             Cli::try_parse_from(std::iter::once("sapphire-sync").chain(args)).is_err(),
-            "{args:?} must not parse: it is sapphire-bridge's"
+            "{args:?} must not parse"
         );
     }
 }

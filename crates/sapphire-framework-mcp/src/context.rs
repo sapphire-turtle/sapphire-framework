@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use sapphire_bridge_client::BridgeClient;
 use sapphire_ipc::{Client, ClientInfo, Endpoint};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -152,13 +151,6 @@ impl ToolContext {
             }
             Err(err) => Err(Error::Ipc(err)),
         }
-    }
-
-    /// The running bridge, for the workgroup's side of things.
-    pub async fn bridge(&self) -> Result<BridgeClient> {
-        BridgeClient::connect_running(crate::CLIENT_KIND, self.inner.version)
-            .await
-            .map_err(Error::Bridge)
     }
 
     /// Tell every subscription that asked that the tool list changed.

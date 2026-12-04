@@ -18,7 +18,7 @@ thiserror.workspace = true
 # AsyncRead/AsyncWrite traits.
 # `time` for the deadline the initial exchange puts on a peer's `Hello`, and its idle
 # timeout. `macros` for the `select!` in the writer and the idle-bounded read.
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]

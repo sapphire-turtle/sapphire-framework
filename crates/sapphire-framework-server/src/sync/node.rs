@@ -598,7 +598,8 @@ impl Node {
             let now = (Instant::now(), Timestamp::now());
             let up = availability::credit(now.0 - last.0, now.1.duration_since(last.1));
             record.add(now.1, up);
-            if let Err(err) = record.save(&path) {
+            // It ends in an fsync, which a stalled disk can hold for tens of seconds.
+            if let Err(err) = sapphire_framework_session::blocking(|| record.save(&path)) {
                 tracing::warn!("could not record availability: {err}");
             }
             *self.availability.lock().expect("availability") = record.tier(now.1);

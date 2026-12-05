@@ -1541,9 +1541,9 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "corundum-framework-build"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "374a5c83cf69c6dd29ec96a6b4ae18510ee209cd3b5b236f6591e3e1c6ca7854"
+checksum = "fb020af6ef4996ce863397e2faa14a1a6a23c25b908c5d9861c1140c3bdbb5b4"
 dependencies = [
  "corundum-framework-platform",
  "png 0.18.1",
@@ -1552,9 +1552,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-fs"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79c6588b1ddba9a33fb162929f7ed29a34fa00559c6e1502005e67879bd5cd24"
+checksum = "cead73a741a8e54b7141c327005e7f8ceef1399aeaad82ca1167a553a3fb81fc"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -1575,9 +1575,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-fs-api"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f2e2a86e3aee9ad988070a7c8b528088b0f028a1f9dcf03c4e2580b090d61f2"
+checksum = "92a80506cb5b56d9b492620d2a0993d7bc7aceaec0f6e6ba8402650040d59749"
 dependencies = [
  "serde",
  "serde_json",
@@ -1585,9 +1585,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-gui"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a89aa58e1bc71644f6becd7d147f050587348070306a018a57f651d3757c7b8"
+checksum = "84ead75d8b5dbc4d8adcb0c5d9a820de5ff2d5602fd6aaa8f8b25478847ee150"
 dependencies = [
  "alumina-code",
  "alumina-markdown",
@@ -1631,9 +1631,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-image"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "427f9ba006b1771548ad489c287037581433a44e4721dae7fb2e995bdce100e7"
+checksum = "7a55494b89b185145d62db54fe57386d9dc46695bb1e398c9fd3e31d44c0d156"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -1644,9 +1644,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-journal"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33b3c9354e58032c2be3bcf4c3e8b736f260c123cf7d2678d3ec343f04095ced"
+checksum = "b7606de346242915803c69ac41470a89ea2ec14cc5d8b5ce8d5c5bad6ee45e8e"
 dependencies = [
  "grain-id",
  "serde",
@@ -1657,9 +1657,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-keys"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "456d86381bc41956c179ad59366a71f3de4f34aea9907f6687ad98467bc0aed6"
+checksum = "aeb763a555859b608dbd4b010912b951ff561157bbb69a6378fe74211f539189"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -1676,9 +1676,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-package"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76f132e8a1f87790ac8aee9b1e73972e0c7177bc140af617d19735f5fa28e243"
+checksum = "4f74d2446a77fe567ee5f7074d4cd21d2cc25bcf1e930fc16305d6b259a72f3c"
 dependencies = [
  "cargo-packager-updater",
  "corundum-framework-platform",
@@ -1695,9 +1695,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-pdf"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36196001fffe9ded223018ac21d0a5f19d1e1d5e14a814e7fe71629b93b7ff04"
+checksum = "e5ba56683f5e253b31bd307fcb15136f330956e8c7c91990cb8156c418084ec7"
 dependencies = [
  "hayro",
  "thiserror 2.0.21",
@@ -1705,9 +1705,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-platform"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1856f828bb17967c805ad5f92d29f54ae3da383be726e67e60416092da5fbc79"
+checksum = "ef22cec36f6f74f512a9cc4a889e998e9258adfbb15c6c6e9ff39c18f33068dc"
 dependencies = [
  "dirs 7.0.0",
  "interprocess",
@@ -1725,9 +1725,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-service"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0566213af2b9900dbdec888e8c9468e7e141b2cabc2cd8e466ecc568e5b893ec"
+checksum = "a274e9d98ee29225d0802c661ec10ecfafa7dfcab7e812e6498c6c2ba686c4a1"
 dependencies = [
  "clap",
  "corundum-framework-platform",
@@ -1738,9 +1738,9 @@ dependencies = [
 
 [[package]]
 name = "corundum-framework-update"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15d14bfd5619a37a12a0e55188fe7cd38c3fed0e9c07f228b190415539c4e202"
+checksum = "8ef74c3dd0455373849935b8ceacead11e5d42f91778e93fa18f47ac65b75dee"
 dependencies = [
  "base64 0.23.1",
  "clap",

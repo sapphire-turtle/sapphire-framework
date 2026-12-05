@@ -197,7 +197,7 @@ where
     // `run_session` does at this point.
     let outcome = {
         let mut locked = replica.lock().await;
-        session::materialise(&mut locked, &peer_vv, outcome)?
+        crate::blocking(|| session::materialise(&mut locked, &peer_vv, outcome))?
     };
 
     // The peer has what it said it had and everything this side sent it. Starting from both,
@@ -239,7 +239,7 @@ where
                         let missing = {
                             let mut locked = replica.lock().await;
                             // The join is idempotent, so a repeated batch costs nothing.
-                            if let Err(err) = locked.apply(&batch, &NoContent) {
+                            if let Err(err) = crate::blocking(|| locked.apply(&batch, &NoContent)) {
                                 tracing::warn!("a live batch was not applied: {err}");
                                 break;
                             }
@@ -330,7 +330,7 @@ where
                     // Write the bytes to disk before any batch that names them is
                     // announced: a subscriber reads the file, not the store.
                     let mut locked = replica.lock().await;
-                    if let Err(err) = locked.fetch_missing(&NoContent) {
+                    if let Err(err) = crate::blocking(|| locked.fetch_missing(&NoContent)) {
                         tracing::warn!("fetched content did not settle: {err}");
                         break;
                     }

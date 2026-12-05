@@ -14,6 +14,7 @@
 
 #![warn(missing_docs)]
 
+mod blocking;
 mod error;
 mod frame;
 mod incoming;
@@ -23,6 +24,7 @@ mod progress;
 mod session;
 mod writer;
 
+pub use blocking::blocking;
 pub use error::{Error, Result};
 pub use frame::{
     Frame, read_frame, read_framed, write_blob_chunk, write_blob_end, write_blob_start,

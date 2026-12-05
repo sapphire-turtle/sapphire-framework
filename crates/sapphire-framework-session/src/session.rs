@@ -206,7 +206,7 @@ where
             // `Done`, `Settled` and every pending answer.
             let result = {
                 let mut locked = replica.lock().await;
-                materialise(&mut locked, &peer_vv, outcome)
+                crate::blocking(|| materialise(&mut locked, &peer_vv, outcome))
             };
             close(out, writer, &progress, result).await
         }
@@ -419,8 +419,7 @@ where
                     // The join is idempotent, so a redelivered page costs nothing.
                     let need = {
                         let mut replica = replica.lock().await;
-                        let page = replica
-                            .apply(&updates, &NoContent)
+                        let page = crate::blocking(|| replica.apply(&updates, &NoContent))
                             .map_err(|e| Error::Sync(e.to_string()))?;
                         merge_report(&mut report, page);
                         needed(&replica, &updates)?

@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use grain_id::GrainId;
 use sapphire_backend::BackendEvent;
@@ -81,6 +82,10 @@ struct Synced {
     /// when it was enabled — what came before is not waited for — and moves only when a peer
     /// covers *all* of this device's edits, so that `SyncDelivered` means "everything".
     delivered_through: u64,
+    /// This device's own counter as last read from the replica. `status` reads the replica
+    /// only when nothing holds it, and this otherwise: a scan or a session holds the replica
+    /// across a commit, which waits on the disk, and a status call must not wait with it.
+    own_seen: Arc<AtomicU64>,
 }
 
 /// How old a vector file no live content needs must be before the primary device removes
@@ -306,7 +311,9 @@ impl SyncRuntime {
                         _ => 0,
                     };
                     let replica = loop {
-                        match Replica::open(config.clone(), Arc::new(SystemClock)) {
+                        match sapphire_framework_session::blocking(|| {
+                            Replica::open(config.clone(), Arc::new(SystemClock))
+                        }) {
                             Ok(replica) => break replica,
                             Err(_) if tries > 0 => {
                                 tries -= 1;
@@ -329,6 +336,7 @@ impl SyncRuntime {
                     paused: None,
                     last_error: None,
                     delivered_through,
+                    own_seen: Arc::new(AtomicU64::new(delivered_through)),
                 },
             );
         }
@@ -475,6 +483,7 @@ impl SyncRuntime {
             Some(entry) => {
                 let replica = Arc::clone(&entry.replica);
                 let delivered_through = entry.delivered_through;
+                let own_seen = Arc::clone(&entry.own_seen);
                 let base = SyncStatus {
                     enabled: true,
                     workspace_id: Some(entry.workspace_id),
@@ -492,9 +501,16 @@ impl SyncRuntime {
                     acknowledging_peers: 0,
                 };
                 drop(synced);
-                // The map is unlocked first: the replica's lock may be waiting on a session
-                // step that takes the map.
-                let own = own_counter(&*replica.lock().await);
+                // Never waits for the replica: whoever holds it may be waiting on the disk,
+                // and a status call stuck behind it is a server that seems gone.
+                let own = match replica.try_lock() {
+                    Ok(replica) => {
+                        let own = own_counter(&replica);
+                        own_seen.store(own, Ordering::Relaxed);
+                        own
+                    }
+                    Err(_) => own_seen.load(Ordering::Relaxed),
+                };
                 let acknowledging_peers = match self.live_peers(&key).await {
                     Some(table) => table.acknowledging().await,
                     None => 0,
@@ -545,16 +561,18 @@ impl SyncRuntime {
         let Ok(key) = root.canonicalize() else {
             return Ok(());
         };
-        let replica = {
+        let (replica, own_seen) = {
             let synced = self.synced.lock().await;
             match synced.get(&key) {
-                Some(entry) => Arc::clone(&entry.replica),
+                Some(entry) => (Arc::clone(&entry.replica), Arc::clone(&entry.own_seen)),
                 None => return Ok(()),
             }
         };
         let (outcome, updates) = {
             let mut replica = replica.lock().await;
-            let outcome = replica.scan().map_err(|e| Error::Sync(e.to_string()))?;
+            let outcome = sapphire_framework_session::blocking(|| replica.scan())
+                .map_err(|e| Error::Sync(e.to_string()))?;
+            own_seen.store(own_counter(&replica), Ordering::Relaxed);
             // What the scan committed, as path updates, so it can go out on the sessions
             // that are already open. This is the whole point of the exact-path scan in
             // `handlers.rs`: a write through the server reaches a peer live, not at the next
@@ -1836,6 +1854,38 @@ mod tests {
         let status = f.runtime.status(&f.root).await;
         assert!(!status.enabled);
         assert!(status.workspace_id.is_none());
+    }
+
+    /// A scan or a session holds the replica across a commit, which waits on the disk. A
+    /// status call — the GUI polls one every two seconds — must answer all the same, with
+    /// what it last read; behind a stalled fsync it used to wait too, and the server looked
+    /// gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn status_answers_while_the_replica_is_held() {
+        let f = fixture().await;
+        f.runtime.enable(&f.root).await.unwrap();
+        f.runtime.settle_dials().await;
+        std::fs::write(f.root.join("a.md"), "content").unwrap();
+        f.runtime.scan(&f.root).await.unwrap();
+        let before = f.runtime.status(&f.root).await;
+
+        let replica = f.runtime.replica_of(&f.root).await.unwrap();
+        let _held = replica.lock().await;
+        let status =
+            tokio::time::timeout(std::time::Duration::from_secs(2), f.runtime.status(&f.root))
+                .await
+                .expect("status waited for the replica");
+
+        assert!(status.enabled);
+        assert_eq!(status.workspace_id, before.workspace_id);
+        assert_eq!(
+            status.pending_delivery, before.pending_delivery,
+            "the counter last read stands in for the held replica's"
+        );
+        assert!(
+            status.pending_delivery,
+            "the scan's edit has reached no peer"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

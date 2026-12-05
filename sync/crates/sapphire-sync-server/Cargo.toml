@@ -10,7 +10,7 @@ categories = ["filesystem"]
 keywords = ["sync", "p2p", "file-sync", "local-first"]
 
 [dependencies]
-sapphire-sync-core = { version = "0.30.0", path = "../sapphire-sync-core" }
+sapphire-sync-core = { version = "0.30.1", path = "../sapphire-sync-core" }
 # The app's own API version, which the server reports.
 sapphire-sync-api = { version = "1.0.2", path = "../sapphire-sync-api" }
 # `block_in_place` in the status rows needs the multi-thread runtime.
@@ -29,5 +29,5 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 # The e2e harness builds hosts on a loopback network (#442): each app server's node on
 # `LoopbackNetwork`, behind the peer layer's `test-util` feature, and each device's record
 # in the workspace's ledger.
-sapphire-framework-net = { version = "0.30.0", path = "../../../crates/sapphire-framework-net", features = ["test-util"] }
-sapphire-registry = { package = "sapphire-framework-registry", version = "0.30.0", path = "../../../crates/sapphire-framework-registry" }
+sapphire-framework-net = { version = "0.30.1", path = "../../../crates/sapphire-framework-net", features = ["test-util"] }
+sapphire-registry = { package = "sapphire-framework-registry", version = "0.30.1", path = "../../../crates/sapphire-framework-registry" }

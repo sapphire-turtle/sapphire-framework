@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.30.1](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-server-v0.30.0...sapphire-framework-server-v0.30.1) - 2026-12-05
+
+### Fixed
+
+- *(sync)* keep the server answering while a replica commit waits on the disk
+
 ## [0.30.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-server-v0.29.2...sapphire-framework-server-v0.30.0) - 2026-12-03
 
 ### Added

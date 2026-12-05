@@ -103,7 +103,7 @@ corundum-framework-fs = "0.13.2"
 getrandom = "0.4"
 async-trait = "0.1"
 axum = "0.8"
-metrics = "0.24"
+metrics = "0.25"
 # Rendering only: the route is mounted on the server's own axum listener, so no hyper
 # server and no push gateway.
 metrics-exporter-prometheus = { version = "0.18", default-features = false }

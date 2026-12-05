@@ -171,9 +171,9 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.15"
+version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
+checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
  "getrandom 0.4.3",
@@ -526,9 +526,9 @@ dependencies = [
 
 [[package]]
 name = "async-task"
-version = "4.7.1"
+version = "4.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b75356056920673b02621b35afd0f7dda9306d03c79a30f5c56c44cf256e3de"
+checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "async-trait"
@@ -739,7 +739,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "regex",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "shlex 1.3.0",
  "syn 2.0.119",
 ]
@@ -1171,9 +1171,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.12.0"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
+checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1311,9 +1311,9 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clipboard-win"
-version = "5.4.3"
+version = "5.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a"
+checksum = "9b76efc7832e7f5d7c01ab24ca5cd8041a47dd58e2f6054bfb53a815a2b4bf6f"
 dependencies = [
  "error-code",
 ]
@@ -1410,14 +1410,14 @@ dependencies = [
 
 [[package]]
 name = "console"
-version = "0.16.6"
+version = "0.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e96a4956774c13c126a8b5af4daa79384f4d826534c95a02d76afb39e2ab64e3"
+checksum = "c6d7d7104419e9f286686dbf55e39bcd6671b36c3e3d65eab354be7941b0d03e"
 dependencies = [
  "encode_unicode",
  "libc",
  "unicode-width",
- "windows-sys 0.61.2",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2809,9 +2809,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.16"
+version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
+checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "fixedbitset"
@@ -2858,7 +2858,7 @@ dependencies = [
  "fluent-syntax",
  "intl-memoizer",
  "intl_pluralrules",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "self_cell",
  "smallvec",
  "unic-langid",
@@ -3676,7 +3676,7 @@ dependencies = [
  "image",
  "kurbo 0.13.1",
  "pic-scale",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "vello_cpu 0.3.0",
 ]
 
@@ -3707,7 +3707,7 @@ dependencies = [
  "hayro-syntax",
  "kurbo 0.13.1",
  "phf 0.13.1",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "siphasher",
  "skrifa 0.49.0",
 ]
@@ -3724,7 +3724,7 @@ dependencies = [
  "hayro-syntax",
  "kurbo 0.13.1",
  "moxcms 0.8.1",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "siphasher",
  "smallvec",
 ]
@@ -3765,7 +3765,7 @@ dependencies = [
  "hayro-jbig2",
  "hayro-jpeg2000",
  "memchr",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "smallvec",
  "zune-jpeg",
 ]
@@ -4377,7 +4377,7 @@ dependencies = [
  "portmapper",
  "rand 0.10.4",
  "reqwest 0.13.5",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -5191,7 +5191,7 @@ dependencies = [
  "ndk-context",
  "rand 0.10.4",
  "reqwest 0.13.5",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "rustls",
  "simple-dns",
  "system-configuration 0.8.0",
@@ -5497,7 +5497,7 @@ dependencies = [
  "noq-proto",
  "noq-udp",
  "pin-project-lite",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "rustls",
  "socket2",
  "thiserror 2.0.21",
@@ -5523,7 +5523,7 @@ dependencies = [
  "rand 0.10.4",
  "rand_pcg",
  "ring",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "rustls",
  "rustls-pki-types",
  "slab",
@@ -6146,12 +6146,12 @@ dependencies = [
 
 [[package]]
 name = "os_pipe"
-version = "1.2.3"
+version = "1.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
+checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -6489,16 +6489,16 @@ dependencies = [
 
 [[package]]
 name = "polling"
-version = "3.11.0"
+version = "3.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d0e4f59085d47d8241c88ead0f274e8a0cb551f3625263c05eb8dd897c34218"
+checksum = "7ef68681b8567f8908e84dbaf3e0ca8d6200671d9c4b6b791b6ced20341465bb"
 dependencies = [
  "cfg-if",
  "concurrent-queue",
  "hermit-abi",
  "pin-project-lite",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -6804,7 +6804,7 @@ dependencies = [
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "rustls",
  "socket2",
  "thiserror 2.0.21",
@@ -6826,7 +6826,7 @@ dependencies = [
  "rand 0.10.4",
  "rand_pcg",
  "ring",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "rustls",
  "rustls-pki-types",
  "slab",
@@ -7465,9 +7465,9 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.3"
+version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
 
 [[package]]
 name = "rustc_version"
@@ -7516,9 +7516,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.47"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ac0e747c10d93d873fd4c50b26ef47ad92d1bfb48f6922003bb514070f6e88c"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -7639,7 +7639,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-bridge-headless"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "clap",
  "sapphire-framework-bridge",
@@ -7652,7 +7652,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "corundum-framework-service",
  "sapphire-framework-backend",
@@ -7674,7 +7674,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-backend"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "async-trait",
  "grain-id",
@@ -7694,7 +7694,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-bridge"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "async-trait",
  "clap",
@@ -7742,7 +7742,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-bridge-client"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "sapphire-framework-bridge-api",
  "sapphire-framework-ipc",
@@ -7754,7 +7754,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-embed"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "async-trait",
  "candle-core",
@@ -7777,7 +7777,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-frontmatter"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "indexmap",
  "jiff",
@@ -7789,7 +7789,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-gui"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "corundum-framework-gui",
  "corundum-framework-package",
@@ -7815,7 +7815,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-ipc"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "corundum-framework-platform",
  "libc",
@@ -7832,7 +7832,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-keys"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -7847,7 +7847,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-mcp"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "axum",
  "rmcp",
@@ -7865,7 +7865,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-net"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "async-trait",
  "data-encoding",
@@ -7890,7 +7890,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-registry"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -7905,7 +7905,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-retrieve"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "instant-distance",
  "redb",
@@ -7920,7 +7920,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-server"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -7976,14 +7976,14 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-service"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "corundum-framework-service",
 ]
 
 [[package]]
 name = "sapphire-framework-session"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "grain-id",
  "sapphire-framework-sync",
@@ -7997,7 +7997,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-settings"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "sapphire-framework-bridge-api",
  "serde",
@@ -8009,7 +8009,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-sync"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "grain-id",
  "ignore",
@@ -8028,7 +8028,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-track"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "redb",
  "tempfile",
@@ -8038,14 +8038,14 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-update"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "corundum-framework-update",
 ]
 
 [[package]]
 name = "sapphire-framework-workspace"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "async-trait",
  "clap",
@@ -8077,7 +8077,7 @@ version = "1.0.2"
 
 [[package]]
 name = "sapphire-sync-cli"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -8093,7 +8093,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-core"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "anyhow",
  "grain-id",
@@ -8107,7 +8107,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-desktop"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "clap",
  "corundum-framework-build",
@@ -8118,7 +8118,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-headless"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "clap",
  "sapphire-framework-ipc",
@@ -8132,7 +8132,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-server"
-version = "0.30.0"
+version = "0.30.1"
 dependencies = [
  "grain-id",
  "sapphire-framework-net",
@@ -8944,7 +8944,7 @@ dependencies = [
  "oneshot",
  "rayon",
  "regex",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
  "serde",
  "serde-tuple-vec-map",
  "serde_json",
@@ -9601,7 +9601,7 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb30dbbd9036155e74adad6812e9898d03ec374946234fbcebd5dfc7b9187b90"
 dependencies = [
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.4",
 ]
 
 [[package]]
@@ -11143,9 +11143,9 @@ dependencies = [
 
 [[package]]
 name = "xcursor"
-version = "0.3.11"
+version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
+checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
 
 [[package]]
 name = "xkbcommon-dl"

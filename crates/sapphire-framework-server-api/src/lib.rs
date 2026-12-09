@@ -41,6 +41,14 @@ pub use sapphire_bridge_api::{EMBED_INFO, EmbedInfoResult, EmbedModelInfo, Embed
 ///
 /// 4: one workspace per server (#215): no `ws` parameter, `workspace.select` and
 /// `workspace.current` in place of `workspace.list` and `workspace.forget`.
+///
+/// 9: the device ledger (#442): `device.list` / `device.invite` / `device.retire` /
+/// `device.restore` / `device.set`, and `DeviceInfo`.
+///
+/// 10: device rename: `DeviceInfo.name` replaces `DeviceInfo.device_name`,
+/// `device.set` becomes `DeviceSetParams { selector, name, priority }`, and
+/// `device.retire` / `device.restore` take `DeviceSetParams` in place of
+/// `DeviceSelector`.
 pub const API_VERSION: u32 = parse_major(env!("CARGO_PKG_VERSION_MAJOR"));
 
 /// `CARGO_PKG_VERSION_MAJOR` as a number. Cargo guarantees it is decimal digits.
@@ -480,7 +488,7 @@ mod tests {
             .dir,
             PathBuf::from("/x")
         );
-        assert_eq!(API_VERSION, 9, "the crate's major is the API version");
+        assert_eq!(API_VERSION, 10, "the crate's major is the API version");
     }
 
     #[test]
@@ -538,11 +546,14 @@ pub struct WorkspaceJoinParams {
 pub const DEVICE_LIST: &str = "device.list";
 /// Issue a ticket for a new device: [`DeviceInviteParams`] → [`DeviceInviteResult`].
 pub const DEVICE_INVITE: &str = "device.invite";
-/// Retire a device, which stops it connecting: [`DeviceSelector`] → [`DeviceInfo`].
+/// Retire a device, which stops it connecting: [`DeviceSetParams`] → [`DeviceInfo`].
+/// The selector's `name` is read; a rename it may carry is not applied.
 pub const DEVICE_RETIRE: &str = "device.retire";
-/// Bring a retired device back: [`DeviceSelector`] → [`DeviceInfo`].
+/// Bring a retired device back: [`DeviceSetParams`] → [`DeviceInfo`].
 pub const DEVICE_RESTORE: &str = "device.restore";
-/// Change a device's record: [`DeviceSetParams`] → [`DeviceInfo`].
+/// Change a device's record — name and priority, either or both: [`DeviceSetParams`] →
+/// [`DeviceInfo`]. A renamed device keeps its id and its node id; the new name is what
+/// every device resolves it by from then on.
 pub const DEVICE_SET: &str = "device.set";
 
 /// One record of a workspace's device ledger.
@@ -586,18 +597,17 @@ pub struct DeviceInviteResult {
     pub ticket: String,
 }
 
-/// A device, by name or id.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct DeviceSelector {
-    /// The device's name or id. A name wins over an id that reads the same.
-    pub selector: String,
-}
-
-/// Parameters of [`DEVICE_SET`].
+/// Parameters of [`DEVICE_SET`], and what [`DEVICE_RETIRE`] and [`DEVICE_RESTORE`] take.
+///
+/// One shape for the three methods: the selector is always read, `name` and `priority`
+/// are applied only when present. Retire and restore ignore `name` and `priority`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DeviceSetParams {
-    /// The device's name or id.
+    /// The device's name or id. A name wins over an id that reads the same.
     pub selector: String,
+    /// Its new name, applied on `device.set`. A duplicate is refused; the id stays.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Its new election priority; 0 keeps it out of elections.
     #[serde(default)]
     pub priority: Option<u8>,

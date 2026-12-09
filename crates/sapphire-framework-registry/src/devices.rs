@@ -270,6 +270,38 @@ impl Devices {
         Ok(updated)
     }
 
+    /// Rename the device `selector` names. The id never changes: content refers to it.
+    ///
+    /// A name no other device holds. The ledger is replicated over pair/1, so two records
+    /// for one device that disagree about the name would fork it; the record file's header
+    /// carries no name, so a record renamed before a peer ever saw it cannot be compared —
+    /// but a duplicate is still refused here, on both sides' files.
+    pub fn rename(&mut self, selector: &str, name: &str) -> Result<Device> {
+        let i = self.index_of(selector)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::File("the name is empty".to_owned()));
+        }
+        if self.entries[i].name == name {
+            return Ok(self.entries[i].clone());
+        }
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(j, d)| j != i && d.name == name)
+        {
+            return Err(Error::File(format!(
+                "a device named {name:?} already exists"
+            )));
+        }
+        let mut updated = self.entries[i].clone();
+        updated.name = name.to_owned();
+        self.save_one(&updated)?;
+        self.entries[i] = updated.clone();
+        Ok(updated)
+    }
+
     /// Resolve `selector` to the position of one entry.
     ///
     /// Device names are usually 7-8 characters and often drawn from a subset of
@@ -634,6 +666,55 @@ mod tests {
         let err = devices.set_priority("gone", 5).unwrap_err();
 
         assert!(err.to_string().contains("retired"), "{err}");
+    }
+
+    #[test]
+    fn rename_keeps_the_id_and_resolves_by_the_new_name() {
+        let (_d, path) = tmp();
+        let mut devices = Devices::open(&path).unwrap();
+        let added = devices.add("laptop", None, None).unwrap();
+
+        let renamed = devices.rename("laptop", "desk").unwrap();
+
+        assert_eq!(renamed.name, "desk");
+        assert_eq!(renamed.id, added.id, "the id never changes");
+        // The new name resolves; the old one no longer does.
+        assert_eq!(devices.resolve("desk").unwrap().id, added.id);
+        assert!(devices.resolve("laptop").is_err());
+        // It survived a reload, under the same file.
+        let reloaded = Devices::open(&path).unwrap();
+        assert_eq!(reloaded.entries()[0].name, "desk");
+        assert_eq!(reloaded.entries()[0].id, added.id);
+    }
+
+    #[test]
+    fn rename_refuses_a_name_another_device_holds() {
+        let (_d, path) = tmp();
+        let mut devices = Devices::open(&path).unwrap();
+        devices.add("laptop", None, None).unwrap();
+        devices.add("desk", None, None).unwrap();
+
+        let err = devices.rename("laptop", "desk").unwrap_err();
+
+        assert!(err.to_string().contains("desk"), "{err}");
+        // The refused rename left the ledger as it was.
+        let reloaded = Devices::open(&path).unwrap();
+        let names: Vec<_> = reloaded.entries().iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["desk", "laptop"]);
+    }
+
+    #[test]
+    fn rename_to_the_same_name_is_a_no_op() {
+        let (_d, path) = tmp();
+        let mut devices = Devices::open(&path).unwrap();
+        let added = devices.add("laptop", None, None).unwrap();
+        let text = std::fs::read_to_string(path.join(added.file_name())).unwrap();
+
+        let same = devices.rename("laptop", "laptop").unwrap();
+
+        assert_eq!(same.name, "laptop");
+        let text_after = std::fs::read_to_string(path.join(added.file_name())).unwrap();
+        assert_eq!(text, text_after, "the record must not be rewritten");
     }
 
     #[test]

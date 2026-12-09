@@ -197,8 +197,10 @@ async fn a_member_cannot_retire_itself() {
         .client
         .call::<_, proto::DeviceInfo>(
             proto::DEVICE_RETIRE,
-            proto::DeviceSelector {
+            proto::DeviceSetParams {
                 selector: "host-a".into(),
+                name: None,
+                priority: None,
             },
         )
         .await

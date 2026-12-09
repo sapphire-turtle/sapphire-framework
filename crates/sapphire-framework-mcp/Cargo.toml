@@ -10,7 +10,7 @@ categories = ["asynchronous"]
 
 [dependencies]
 sapphire-ipc = { package = "sapphire-framework-ipc", version = "0.30.1", path = "../sapphire-framework-ipc" }
-sapphire-server-api = { package = "sapphire-framework-server-api", version = "9.0.0", path = "../sapphire-framework-server-api" }
+sapphire-server-api = { package = "sapphire-framework-server-api", version = "10.0.0", path = "../sapphire-framework-server-api" }
 # The key a `/mcp` request came with, which the `protect` layer puts in its extensions.
 sapphire-framework-keys = { version = "0.30.1", path = "../sapphire-framework-keys" }
 axum.workspace = true

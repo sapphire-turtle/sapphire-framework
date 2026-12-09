@@ -80,6 +80,15 @@ pub fn record_edit(edits: &mut HashMap<GrainId, u8>, device: &DeviceInfo, value:
     }
 }
 
+/// Drop the name edits the ledger now agrees with, and those for devices no longer listed.
+pub fn prune_name_edits(edits: &mut HashMap<GrainId, String>, devices: &[DeviceInfo]) {
+    edits.retain(|id, name| {
+        devices
+            .iter()
+            .any(|x| x.device_id == *id && x.name != *name)
+    });
+}
+
 /// Drop the edits the ledger now agrees with, and those for devices no longer listed.
 pub fn prune_edits(edits: &mut HashMap<GrainId, u8>, devices: &[DeviceInfo]) {
     edits.retain(|id, p| {

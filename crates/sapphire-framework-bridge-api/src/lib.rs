@@ -97,6 +97,8 @@ pub const WORKSPACES: &str = "bridge.workspaces";
 pub const WORKGROUP_CREATE: &str = "bridge.workgroup_create";
 /// Retire a device of this host's workgroup.
 pub const DEVICE_RETIRE: &str = "bridge.device_retire";
+/// Rename a device of this host's workgroup.
+pub const DEVICE_RENAME: &str = "bridge.device_rename";
 /// Ask the bridge which embedding model it serves, if any.
 pub const EMBED_INFO: &str = "embed.info";
 /// Embed texts with the bridge's embedding model.
@@ -149,6 +151,7 @@ pub const RELAYED: &[&str] = &[
     INVITE,
     JOIN,
     DEVICE_RETIRE,
+    DEVICE_RENAME,
     DEVICE_PRIORITY_SET,
     EMBED_SETTINGS,
     EMBED_MODEL_SET,
@@ -247,11 +250,38 @@ pub struct WorkgroupCreateResult {
     pub device_id: GrainId,
 }
 
-/// Parameters of [`DEVICE_RETIRE`].
+/// Parameters of [`DEVICE_RENAME`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceRenameParams {
+    /// The device's name or id.
+    pub selector: String,
+    /// Its new name.
+    pub name: String,
+}
+
+/// Result of [`DEVICE_RENAME`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DeviceRenameResult {
+    /// The renamed device's id.
+    pub device_id: GrainId,
+    /// Its name now.
+    pub name: String,
+}
+
+/// Parameters of [`DEVICE_RETIRE`], and of [`DEVICE_RENAME`].
+///
+/// One shape for both: the selector is always read, `name` and `priority` are applied
+/// only when present. Rename ignores `priority`; retire ignores both.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DeviceRetireParams {
     /// The device's name or id.
     pub selector: String,
+    /// Its new name, applied on [`DEVICE_RENAME`]. A duplicate is refused; the id stays.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Its new election priority; 0 keeps it out of elections.
+    #[serde(default)]
+    pub priority: Option<u8>,
 }
 
 /// Result of [`DEVICE_RETIRE`].
@@ -735,6 +765,7 @@ mod tests {
             WORKSPACES,
             WORKGROUP_CREATE,
             DEVICE_RETIRE,
+            DEVICE_RENAME,
             EMBED_INFO,
             EMBED,
             EMBED_IMAGES,
@@ -799,7 +830,7 @@ mod tests {
     fn the_api_version_is_the_crate_major() {
         let major: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
         assert_eq!(API_VERSION, major);
-        assert_eq!(API_VERSION, 4);
+        assert_eq!(API_VERSION, 5);
     }
 
     #[test]
@@ -814,10 +845,12 @@ mod tests {
         );
         let p = DeviceRetireParams {
             selector: "laptop".into(),
+            name: None,
+            priority: None,
         };
         assert_eq!(
             serde_json::to_value(&p).unwrap(),
-            serde_json::json!({ "selector": "laptop" })
+            serde_json::json!({ "selector": "laptop", "name": null, "priority": null })
         );
         let id = GrainId::random();
         let r = WorkgroupCreateResult {

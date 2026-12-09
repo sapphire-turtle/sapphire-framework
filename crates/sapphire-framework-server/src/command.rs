@@ -193,10 +193,13 @@ pub enum DeviceCommand {
         /// The device's name or id.
         device: String,
     },
-    /// Change a device's record.
+    /// Change a device's record: name, priority, or both.
     Set {
         /// The device's name or id.
         device: String,
+        /// Its new name. A duplicate is refused; the id stays.
+        #[arg(long)]
+        name: Option<String>,
         /// Its election priority; 0 keeps it out of elections.
         #[arg(long)]
         priority: Option<u8>,
@@ -264,20 +267,36 @@ impl DeviceCommand {
             (DeviceCommand::Retire { device }, Some(client)) => One(client
                 .call(
                     proto::DEVICE_RETIRE,
-                    proto::DeviceSelector { selector: device },
+                    proto::DeviceSetParams {
+                        selector: device,
+                        name: None,
+                        priority: None,
+                    },
                 )
                 .await?),
             (DeviceCommand::Restore { device }, Some(client)) => One(client
                 .call(
                     proto::DEVICE_RESTORE,
-                    proto::DeviceSelector { selector: device },
+                    proto::DeviceSetParams {
+                        selector: device,
+                        name: None,
+                        priority: None,
+                    },
                 )
                 .await?),
-            (DeviceCommand::Set { device, priority }, Some(client)) => One(client
+            (
+                DeviceCommand::Set {
+                    device,
+                    name,
+                    priority,
+                },
+                Some(client),
+            ) => One(client
                 .call(
                     proto::DEVICE_SET,
                     proto::DeviceSetParams {
                         selector: device,
+                        name,
                         priority,
                     },
                 )
@@ -295,17 +314,38 @@ impl DeviceCommand {
                 let root = selection.root;
                 let done = match command {
                     DeviceCommand::List => crate::devices::list(ctx, &root, None).map(Listed),
-                    DeviceCommand::Retire { device } => {
-                        crate::devices::retire(ctx, &root, &device, None).map(One)
-                    }
-                    DeviceCommand::Restore { device } => {
-                        crate::devices::restore(ctx, &root, &device, None).map(One)
-                    }
-                    DeviceCommand::Set { device, priority } => crate::devices::set(
+                    DeviceCommand::Retire { device } => crate::devices::retire(
                         ctx,
                         &root,
                         &proto::DeviceSetParams {
                             selector: device,
+                            name: None,
+                            priority: None,
+                        },
+                        None,
+                    )
+                    .map(One),
+                    DeviceCommand::Restore { device } => crate::devices::restore(
+                        ctx,
+                        &root,
+                        &proto::DeviceSetParams {
+                            selector: device,
+                            name: None,
+                            priority: None,
+                        },
+                        None,
+                    )
+                    .map(One),
+                    DeviceCommand::Set {
+                        device,
+                        name,
+                        priority,
+                    } => crate::devices::set(
+                        ctx,
+                        &root,
+                        &proto::DeviceSetParams {
+                            selector: device,
+                            name,
                             priority,
                         },
                         None,

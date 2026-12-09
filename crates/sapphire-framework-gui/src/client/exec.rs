@@ -115,12 +115,38 @@ async fn run(c: &Client, command: Command) -> sapphire_ipc::Result<CommandOutput
         }
         Command::DeviceRetire { selector } => {
             let _: proto::DeviceInfo = c
-                .call(proto::DEVICE_RETIRE, proto::DeviceSelector { selector })
+                .call(
+                    proto::DEVICE_RETIRE,
+                    proto::DeviceSetParams {
+                        selector,
+                        name: None,
+                        priority: None,
+                    },
+                )
                 .await?;
         }
         Command::DeviceRestore { selector } => {
             let _: proto::DeviceInfo = c
-                .call(proto::DEVICE_RESTORE, proto::DeviceSelector { selector })
+                .call(
+                    proto::DEVICE_RESTORE,
+                    proto::DeviceSetParams {
+                        selector,
+                        name: None,
+                        priority: None,
+                    },
+                )
+                .await?;
+        }
+        Command::DeviceRename { selector, name } => {
+            let _: proto::DeviceInfo = c
+                .call(
+                    proto::DEVICE_SET,
+                    proto::DeviceSetParams {
+                        selector,
+                        name: Some(name),
+                        priority: None,
+                    },
+                )
                 .await?;
         }
         Command::DevicePrioritySet { selector, priority } => {
@@ -129,6 +155,7 @@ async fn run(c: &Client, command: Command) -> sapphire_ipc::Result<CommandOutput
                     proto::DEVICE_SET,
                     proto::DeviceSetParams {
                         selector,
+                        name: None,
                         priority: Some(priority),
                     },
                 )

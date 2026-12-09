@@ -47,6 +47,7 @@ sapphire-action-clear = Clear
 sapphire-action-copy = Copy
 sapphire-action-create = Create
 sapphire-action-remove = Remove
+sapphire-action-rename = Rename
 sapphire-action-retire = Retire
 sapphire-action-save = Save
 sapphire-action-set = Set

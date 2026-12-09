@@ -7,7 +7,9 @@ use grain_id::GrainId;
 
 use crate::client::{Command, CommandError, CommandOutput};
 
-use super::model::{TTL_CHOICES, prune_edits, record_edit, role_badges, short_id, valid_name};
+use super::model::{
+    TTL_CHOICES, prune_edits, prune_name_edits, record_edit, role_badges, short_id, valid_name,
+};
 use super::{
     ViewCtx, backend_error, error_line, register, type_to_confirm, unavailable, with_strong_name,
 };
@@ -143,6 +145,9 @@ enum Last {
 pub struct DeviceList {
     invite: InviteDialog,
     confirm: Option<RetireConfirm>,
+    /// New names being edited, by device; sent on `DeviceRename`, dropped once the ledger
+    /// holds the same name.
+    name_edit: HashMap<GrainId, String>,
     /// Priorities being edited, by device; dropped once the ledger holds the same value.
     priority_edit: HashMap<GrainId, u8>,
     error: Option<Message>,
@@ -203,6 +208,7 @@ impl DeviceList {
         // the ledger's is kept, so an untouched row shows the ledger's priority, and an edit
         // the ledger now agrees with is no longer an edit.
         prune_edits(&mut self.priority_edit, devices);
+        prune_name_edits(&mut self.name_edit, devices);
         for device in devices {
             let peer = peers.iter().find(|p| p.device_id == device.device_id);
             let retired = device.retired_at.is_some();
@@ -288,6 +294,38 @@ impl DeviceList {
                             egui::DragValue::new(&mut p).range(0..=255).prefix(prefix),
                         );
                         record_edit(&mut self.priority_edit, device, p);
+                        // Rename: a text box holding the pending name (or the current one),
+                        // sent as `DeviceRename` when it differs from the ledger's.
+                        let mut pending = self
+                            .name_edit
+                            .get(&device.device_id)
+                            .cloned()
+                            .unwrap_or_else(|| device.name.clone());
+                        if ui
+                            .add_enabled(
+                                !cx.busy
+                                    && valid_name(&pending).is_some()
+                                    && pending != device.name,
+                                egui::Button::new(tr!(ui, "sapphire-action-rename")),
+                            )
+                            .clicked()
+                            && let Some(name) = valid_name(&pending)
+                        {
+                            self.last = None;
+                            out = Some(Command::DeviceRename {
+                                selector: device.device_id.to_string(),
+                                name,
+                            });
+                        }
+                        ui.add_enabled(
+                            !cx.busy,
+                            egui::TextEdit::singleline(&mut pending).desired_width(120.0),
+                        );
+                        if pending == device.name {
+                            self.name_edit.remove(&device.device_id);
+                        } else {
+                            self.name_edit.insert(device.device_id, pending);
+                        }
                     });
                 });
             });

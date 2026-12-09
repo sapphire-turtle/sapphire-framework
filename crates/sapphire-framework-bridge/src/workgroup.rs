@@ -231,6 +231,13 @@ impl Workgroup {
         Ok(self.devices()?.set_priority(selector, priority)?)
     }
 
+    /// Rename the device `selector` names in the ledger. The id never changes: content
+    /// refers to it.
+    pub fn rename_device(&self, selector: &str, name: &str) -> Result<Device> {
+        let mut devices = self.devices()?;
+        Ok(devices.rename(selector, name)?)
+    }
+
     /// Join the workgroup a ticket names, and write it into this bridge directory.
     ///
     /// Dials the ticket's address over the pairing protocol

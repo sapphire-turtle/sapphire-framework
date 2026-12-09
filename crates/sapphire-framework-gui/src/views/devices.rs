@@ -7,7 +7,9 @@ use grain_id::GrainId;
 
 use crate::client::{Command, CommandError, CommandOutput};
 
-use super::model::{TTL_CHOICES, prune_edits, prune_name_edits, record_edit, role_badges, short_id, valid_name};
+use super::model::{
+    TTL_CHOICES, prune_edits, prune_name_edits, record_edit, role_badges, short_id, valid_name,
+};
 use super::{
     ViewCtx, backend_error, error_line, register, type_to_confirm, unavailable, with_strong_name,
 };

@@ -284,7 +284,14 @@ impl DeviceCommand {
                     },
                 )
                 .await?),
-            (DeviceCommand::Set { device, name, priority }, Some(client)) => One(client
+            (
+                DeviceCommand::Set {
+                    device,
+                    name,
+                    priority,
+                },
+                Some(client),
+            ) => One(client
                 .call(
                     proto::DEVICE_SET,
                     proto::DeviceSetParams {
@@ -329,7 +336,11 @@ impl DeviceCommand {
                         None,
                     )
                     .map(One),
-                    DeviceCommand::Set { device, name, priority } => crate::devices::set(
+                    DeviceCommand::Set {
+                        device,
+                        name,
+                        priority,
+                    } => crate::devices::set(
                         ctx,
                         &root,
                         &proto::DeviceSetParams {

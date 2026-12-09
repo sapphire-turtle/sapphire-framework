@@ -13,15 +13,14 @@ use sapphire_bridge_api::{
     ConfigGetParams, ConfigListParams, ConfigListResult, ConfigSchemaResult, ConfigSetParams,
     ConfigUnsetParams, ConfigWriteResult, DEVICE_PRIORITY_SET, DEVICE_RENAME, DEVICE_RETIRE,
     DevicePrioritySetParams, DevicePrioritySetResult, DeviceRenameParams, DeviceRenameResult,
-    DeviceRetireParams, DeviceRetireResult,
-    EMBED, EMBED_DEVICE_SET, EMBED_IMAGES, EMBED_INFO, EMBED_KEY_CLEAR, EMBED_KEY_SET,
-    EMBED_MODEL_SET, EMBED_SETTINGS, EmbedDeviceSetParams, EmbedImagesParams, EmbedInfoResult,
-    EmbedKeySetParams, EmbedModelInfo, EmbedModelSetParams, EmbedParams, EmbedRequest, EmbedResult,
-    EmbedSettingsResult, INVITE, InviteParams, InviteResult, JOIN, JoinParams, JoinResult, PEERS,
-    PeerInfo, PeersResult, REGISTER, RESTART, RegisterParams, RegisterResult, RouteStatus, STATUS,
-    StatusResult, UNREGISTER, UnregisterParams, WORKGROUP_CREATE, WORKSPACES,
-    WorkgroupCreateParams, WorkgroupCreateResult, WorkgroupStatus, WorkgroupWorkspaceInfo,
-    WorkspaceRoles, WorkspacesResult,
+    DeviceRetireParams, DeviceRetireResult, EMBED, EMBED_DEVICE_SET, EMBED_IMAGES, EMBED_INFO,
+    EMBED_KEY_CLEAR, EMBED_KEY_SET, EMBED_MODEL_SET, EMBED_SETTINGS, EmbedDeviceSetParams,
+    EmbedImagesParams, EmbedInfoResult, EmbedKeySetParams, EmbedModelInfo, EmbedModelSetParams,
+    EmbedParams, EmbedRequest, EmbedResult, EmbedSettingsResult, INVITE, InviteParams,
+    InviteResult, JOIN, JoinParams, JoinResult, PEERS, PeerInfo, PeersResult, REGISTER, RESTART,
+    RegisterParams, RegisterResult, RouteStatus, STATUS, StatusResult, UNREGISTER,
+    UnregisterParams, WORKGROUP_CREATE, WORKSPACES, WorkgroupCreateParams, WorkgroupCreateResult,
+    WorkgroupStatus, WorkgroupWorkspaceInfo, WorkspaceRoles, WorkspacesResult,
 };
 use sapphire_ipc::{Connection, PeerHandle, RequestCtx, Router, RpcError, ServerInfo, serve};
 use serde_json::Value;

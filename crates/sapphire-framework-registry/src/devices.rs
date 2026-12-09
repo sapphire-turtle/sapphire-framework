@@ -285,7 +285,12 @@ impl Devices {
         if self.entries[i].name == name {
             return Ok(self.entries[i].clone());
         }
-        if self.entries.iter().enumerate().any(|(j, d)| j != i && d.name == name) {
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(j, d)| j != i && d.name == name)
+        {
             return Err(Error::File(format!(
                 "a device named {name:?} already exists"
             )));

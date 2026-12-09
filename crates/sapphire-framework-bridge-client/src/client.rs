@@ -11,14 +11,13 @@ use sapphire_bridge_api::{
     ConfigListResult, ConfigSchemaResult, ConfigSetParams, ConfigUnsetParams, ConfigWriteResult,
     DEVICE_PRIORITY_SET, DEVICE_RENAME, DEVICE_RETIRE, DataHeader, DevicePrioritySetParams,
     DevicePrioritySetResult, DeviceRenameParams, DeviceRenameResult, DeviceRetireParams,
-    DeviceRetireResult, EMBED, EMBED_DEVICE_SET,
-    EMBED_IMAGES, EMBED_INFO, EMBED_KEY_CLEAR, EMBED_KEY_SET, EMBED_MODEL_SET, EMBED_SETTINGS,
-    EmbedDeviceSetParams, EmbedImagesParams, EmbedInfoResult, EmbedKeySetParams,
-    EmbedModelSetParams, EmbedParams, EmbedRequest, EmbedResult, EmbedSettingsResult, Entry,
-    GrainId, INVITE, IncomingParams, InviteParams, InviteResult, JOIN, JoinParams, JoinResult,
-    PEERS, PeersResult, REGISTER, RESTART, RegisterParams, RegisterResult, STATUS, Scope,
-    StatusResult, UNREGISTER, UnregisterParams, WORKGROUP_CREATE, WORKSPACES,
-    WorkgroupCreateParams, WorkgroupCreateResult, WorkspacesResult,
+    DeviceRetireResult, EMBED, EMBED_DEVICE_SET, EMBED_IMAGES, EMBED_INFO, EMBED_KEY_CLEAR,
+    EMBED_KEY_SET, EMBED_MODEL_SET, EMBED_SETTINGS, EmbedDeviceSetParams, EmbedImagesParams,
+    EmbedInfoResult, EmbedKeySetParams, EmbedModelSetParams, EmbedParams, EmbedRequest,
+    EmbedResult, EmbedSettingsResult, Entry, GrainId, INVITE, IncomingParams, InviteParams,
+    InviteResult, JOIN, JoinParams, JoinResult, PEERS, PeersResult, REGISTER, RESTART,
+    RegisterParams, RegisterResult, STATUS, Scope, StatusResult, UNREGISTER, UnregisterParams,
+    WORKGROUP_CREATE, WORKSPACES, WorkgroupCreateParams, WorkgroupCreateResult, WorkspacesResult,
 };
 
 /// How many pending incoming announcements a subscriber may fall behind by.

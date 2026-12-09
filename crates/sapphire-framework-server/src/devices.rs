@@ -64,18 +64,18 @@ pub fn list(
 pub fn retire(
     ctx: &AppContext,
     root: &Path,
-    selector: &str,
+    params: &proto::DeviceSetParams,
     own_node: Option<&str>,
 ) -> Result<proto::DeviceInfo> {
     let mut devices = open(ctx, root)?;
-    let target = devices.resolve(selector).map_err(registry)?;
+    let target = devices.resolve(&params.selector).map_err(registry)?;
     if own_node.is_some() && target.node_id.as_deref() == own_node {
         return Err(Error::Config(format!(
             "{} is this device; retire it from another device",
             target.name
         )));
     }
-    let device = devices.retire(selector).map_err(registry)?;
+    let device = devices.retire(&params.selector).map_err(registry)?;
     Ok(info(&device, own_node))
 }
 
@@ -83,14 +83,17 @@ pub fn retire(
 pub fn restore(
     ctx: &AppContext,
     root: &Path,
-    selector: &str,
+    params: &proto::DeviceSetParams,
     own_node: Option<&str>,
 ) -> Result<proto::DeviceInfo> {
-    let device = open(ctx, root)?.restore(selector).map_err(registry)?;
+    let device = open(ctx, root)?
+        .restore(&params.selector)
+        .map_err(registry)?;
     Ok(info(&device, own_node))
 }
 
-/// Change the record `selector` names.
+/// Change the record `selector` names: name, priority, or both. A rename keeps the id and
+/// the node id; the new name is what every device resolves it by from then on.
 pub fn set(
     ctx: &AppContext,
     root: &Path,
@@ -99,9 +102,12 @@ pub fn set(
 ) -> Result<proto::DeviceInfo> {
     let mut devices = open(ctx, root)?;
     let mut device = devices.resolve(&params.selector).map_err(registry)?.clone();
+    if let Some(name) = params.name.as_deref() {
+        device = devices.rename(&params.selector, name).map_err(registry)?;
+    }
     if let Some(priority) = params.priority {
         device = devices
-            .set_priority(&params.selector, priority)
+            .set_priority(&device.name, priority)
             .map_err(registry)?;
     }
     Ok(info(&device, own_node))
@@ -161,12 +167,12 @@ pub fn device_router(current: Arc<Current>, router: Router) -> Router {
         .method(proto::DEVICE_RETIRE, move |ctx| {
             let current = Arc::clone(&retiring);
             async move {
-                let p: proto::DeviceSelector = params(ctx.params)?;
+                let p: proto::DeviceSetParams = params(ctx.params)?;
                 encode(
                     retire(
                         current.ctx(),
                         &root(&current)?,
-                        &p.selector,
+                        &p,
                         own(&current).as_deref(),
                     )
                     .map_err(|e| rpc_error(&e))?,
@@ -176,12 +182,12 @@ pub fn device_router(current: Arc<Current>, router: Router) -> Router {
         .method(proto::DEVICE_RESTORE, move |ctx| {
             let current = Arc::clone(&restoring);
             async move {
-                let p: proto::DeviceSelector = params(ctx.params)?;
+                let p: proto::DeviceSetParams = params(ctx.params)?;
                 encode(
                     restore(
                         current.ctx(),
                         &root(&current)?,
-                        &p.selector,
+                        &p,
                         own(&current).as_deref(),
                     )
                     .map_err(|e| rpc_error(&e))?,

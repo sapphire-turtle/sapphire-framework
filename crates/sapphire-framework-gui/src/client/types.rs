@@ -227,6 +227,13 @@ pub enum Command {
         /// The device's name or id.
         selector: String,
     },
+    /// Rename a device. The id never changes: content refers to it.
+    DeviceRename {
+        /// The device's name or id.
+        selector: String,
+        /// Its new name.
+        name: String,
+    },
     /// Set a device's election priority.
     DevicePrioritySet {
         /// The device's name or id.

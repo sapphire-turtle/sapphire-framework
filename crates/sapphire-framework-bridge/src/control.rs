@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 use sapphire_bridge_api::{
     Ack, BRIDGE_NAME, CONFIG_GET, CONFIG_LIST, CONFIG_SCHEMA, CONFIG_SET, CONFIG_UNSET,
     ConfigGetParams, ConfigListParams, ConfigListResult, ConfigSchemaResult, ConfigSetParams,
-    ConfigUnsetParams, ConfigWriteResult, DEVICE_PRIORITY_SET, DEVICE_RETIRE,
-    DevicePrioritySetParams, DevicePrioritySetResult, DeviceRetireParams, DeviceRetireResult,
+    ConfigUnsetParams, ConfigWriteResult, DEVICE_PRIORITY_SET, DEVICE_RENAME, DEVICE_RETIRE,
+    DevicePrioritySetParams, DevicePrioritySetResult, DeviceRenameParams, DeviceRenameResult,
+    DeviceRetireParams, DeviceRetireResult,
     EMBED, EMBED_DEVICE_SET, EMBED_IMAGES, EMBED_INFO, EMBED_KEY_CLEAR, EMBED_KEY_SET,
     EMBED_MODEL_SET, EMBED_SETTINGS, EmbedDeviceSetParams, EmbedImagesParams, EmbedInfoResult,
     EmbedKeySetParams, EmbedModelInfo, EmbedModelSetParams, EmbedParams, EmbedRequest, EmbedResult,
@@ -415,6 +416,13 @@ fn router(bridge: Arc<Bridge>, session: Arc<Session>) -> Router {
             move |ctx| {
                 let bridge = Arc::clone(&bridge);
                 async move { device_retire(&bridge, ctx).map_err(failed).and_then(encode) }
+            }
+        })
+        .method(DEVICE_RENAME, {
+            let bridge = Arc::clone(&bridge);
+            move |ctx| {
+                let bridge = Arc::clone(&bridge);
+                async move { device_rename(&bridge, ctx).map_err(failed).and_then(encode) }
             }
         })
         .method(DEVICE_PRIORITY_SET, {
@@ -858,6 +866,20 @@ fn device_retire(bridge: &Bridge, ctx: RequestCtx) -> Result<DeviceRetireResult>
     let workgroup = bridge.workgroup()?.ok_or(Error::NoWorkgroup)?;
     let device = workgroup.retire_device(&params.selector, &bridge.transport().node_id())?;
     Ok(DeviceRetireResult {
+        device_id: device.id,
+        name: device.name,
+    })
+}
+
+/// `bridge.device_rename` — rename a device of this host's workgroup.
+///
+/// The id and node id stay; the new name is what every device resolves it by from then on.
+fn device_rename(bridge: &Bridge, ctx: RequestCtx) -> Result<DeviceRenameResult> {
+    let params: DeviceRenameParams = serde_json::from_value(ctx.params)
+        .map_err(|e| Error::Config(format!("malformed device_rename: {e}")))?;
+    let workgroup = bridge.workgroup()?.ok_or(Error::NoWorkgroup)?;
+    let device = workgroup.rename_device(&params.selector, &params.name)?;
+    Ok(DeviceRenameResult {
         device_id: device.id,
         name: device.name,
     })

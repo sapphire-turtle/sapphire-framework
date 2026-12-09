@@ -133,6 +133,13 @@ pub enum DeviceCommand {
         /// The device's name or id.
         selector: String,
     },
+    /// Rename a device. The id never changes: content refers to it.
+    Rename {
+        /// The device's name or id.
+        selector: String,
+        /// Its new name.
+        name: String,
+    },
     /// Show or set a device's election priority (0-255; 0 = never primary or secondary).
     /// The election is non-preemptive: raising a priority does not move a role already held.
     Priority {
@@ -228,6 +235,9 @@ impl BridgeCommand {
                     workgroup,
                 } => device_invite(version, name, ttl, workgroup).await,
                 DeviceCommand::Retire { selector } => device_retire(version, &selector).await,
+                DeviceCommand::Rename { selector, name } => {
+                    device_rename(version, &selector, &name).await
+                }
                 DeviceCommand::Priority { selector, priority } => {
                     device_priority(version, &selector, priority).await
                 }
@@ -976,6 +986,8 @@ async fn device_retire(version: &str, selector: &str) -> Result<i32> {
         let retired = client
             .device_retire(sapphire_bridge_api::DeviceRetireParams {
                 selector: selector.to_owned(),
+                name: None,
+                priority: None,
             })
             .await?;
         println!("retired device {} ({})", retired.name, retired.device_id);
@@ -988,6 +1000,29 @@ async fn device_retire(version: &str, selector: &str) -> Result<i32> {
     };
     let device = workgroup.retire_device(selector, &this_node_id(&dir)?)?;
     println!("retired device {} ({})", device.name, device.id);
+    Ok(0)
+}
+
+/// Rename a device in the ledger, through the running bridge when there is one, else
+/// straight into the ledger, like `device retire`.
+async fn device_rename(version: &str, selector: &str, name: &str) -> Result<i32> {
+    if let Some(client) = connect(version).await? {
+        let renamed = client
+            .device_rename(sapphire_bridge_api::DeviceRenameParams {
+                selector: selector.to_owned(),
+                name: name.to_owned(),
+            })
+            .await?;
+        println!("renamed device {} ({})", renamed.name, renamed.device_id);
+        return Ok(0);
+    }
+    let dir = BridgeDir::open()?;
+    let Some(workgroup) = Workgroup::open(&dir)? else {
+        println!("this host has not joined a workgroup");
+        return Ok(1);
+    };
+    let device = workgroup.rename_device(selector, name)?;
+    println!("renamed device {} ({})", device.name, device.id);
     Ok(0)
 }
 

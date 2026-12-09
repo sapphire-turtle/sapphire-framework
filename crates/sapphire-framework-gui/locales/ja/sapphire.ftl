@@ -43,6 +43,7 @@ sapphire-action-clear = クリア
 sapphire-action-copy = コピー
 sapphire-action-create = 作成
 sapphire-action-remove = 削除
+sapphire-action-rename = 名前変更
 sapphire-action-retire = 廃止
 sapphire-action-save = 保存
 sapphire-action-set = 適用

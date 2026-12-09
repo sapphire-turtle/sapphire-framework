@@ -9,8 +9,9 @@ use sapphire_bridge_api::{
     Ack, ApiKey, BRIDGE_DATA_NAME, BRIDGE_NAME, BRIDGE_NOT_RUNNING, CONFIG_GET, CONFIG_LIST,
     CONFIG_SCHEMA, CONFIG_SET, CONFIG_UNSET, ConfigEntry, ConfigGetParams, ConfigListParams,
     ConfigListResult, ConfigSchemaResult, ConfigSetParams, ConfigUnsetParams, ConfigWriteResult,
-    DEVICE_PRIORITY_SET, DEVICE_RETIRE, DataHeader, DevicePrioritySetParams,
-    DevicePrioritySetResult, DeviceRetireParams, DeviceRetireResult, EMBED, EMBED_DEVICE_SET,
+    DEVICE_PRIORITY_SET, DEVICE_RENAME, DEVICE_RETIRE, DataHeader, DevicePrioritySetParams,
+    DevicePrioritySetResult, DeviceRenameParams, DeviceRenameResult, DeviceRetireParams,
+    DeviceRetireResult, EMBED, EMBED_DEVICE_SET,
     EMBED_IMAGES, EMBED_INFO, EMBED_KEY_CLEAR, EMBED_KEY_SET, EMBED_MODEL_SET, EMBED_SETTINGS,
     EmbedDeviceSetParams, EmbedImagesParams, EmbedInfoResult, EmbedKeySetParams,
     EmbedModelSetParams, EmbedParams, EmbedRequest, EmbedResult, EmbedSettingsResult, Entry,
@@ -189,6 +190,14 @@ impl BridgeClient {
         params: DeviceRetireParams,
     ) -> sapphire_ipc::Result<DeviceRetireResult> {
         self.call(DEVICE_RETIRE, params).await
+    }
+
+    /// Rename a device of this host's workgroup.
+    pub async fn device_rename(
+        &self,
+        params: DeviceRenameParams,
+    ) -> sapphire_ipc::Result<DeviceRenameResult> {
+        self.call(DEVICE_RENAME, params).await
     }
 
     /// Set a device's election priority.

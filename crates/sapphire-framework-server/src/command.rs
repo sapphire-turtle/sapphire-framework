@@ -262,7 +262,13 @@ impl DeviceCommand {
                 let listed: proto::DeviceListResult = client
                     .call(proto::DEVICE_LIST, serde_json::json!({}))
                     .await?;
-                Listed(listed.devices)
+                // The roles are live state: only a running server knows them.
+                let topology = client
+                    .call::<_, proto::SyncStatusResult>(proto::SYNC_STATUS, serde_json::json!({}))
+                    .await
+                    .map(|status| status.topology)
+                    .unwrap_or_default();
+                Listed(listed.devices, topology)
             }
             (DeviceCommand::Retire { device }, Some(client)) => One(client
                 .call(
@@ -313,7 +319,8 @@ impl DeviceCommand {
                 };
                 let root = selection.root;
                 let done = match command {
-                    DeviceCommand::List => crate::devices::list(ctx, &root, None).map(Listed),
+                    DeviceCommand::List => crate::devices::list(ctx, &root, None)
+                        .map(|devices| Listed(devices, proto::Topology::Mesh)),
                     DeviceCommand::Retire { device } => crate::devices::retire(
                         ctx,
                         &root,
@@ -365,14 +372,15 @@ impl DeviceCommand {
             }
         };
         match outcome {
-            Listed(devices) => {
+            Listed(devices, topology) => {
                 for d in devices {
                     let mark = if d.this_device { "*" } else { " " };
+                    let role = device_role(d.device_id, &topology);
                     let state = d
                         .retired_at
                         .map_or_else(String::new, |at| format!("  retired {at}"));
                     println!(
-                        "{mark} {}  {}  priority {}{state}",
+                        "{mark} {}  {}  priority {}{role}{state}",
                         d.name, d.device_id, d.priority
                     );
                 }
@@ -393,7 +401,8 @@ impl DeviceCommand {
 
 /// What a `device` command has to print.
 enum DeviceOutcome {
-    Listed(Vec<proto::DeviceInfo>),
+    /// The devices, and the roles the running server last elected (a mesh without one).
+    Listed(Vec<proto::DeviceInfo>, proto::Topology),
     One(proto::DeviceInfo),
 }
 use DeviceOutcome::{Listed, One};
@@ -790,7 +799,13 @@ async fn workspace_sync(
             let status: proto::SyncStatusResult = client
                 .call(proto::SYNC_STATUS, serde_json::json!({}))
                 .await?;
-            for line in describe_sync(&status) {
+            // Only to name the role holders: without the list they print as bare ids.
+            let devices = client
+                .call::<_, proto::DeviceListResult>(proto::DEVICE_LIST, serde_json::json!({}))
+                .await
+                .map(|listed| listed.devices)
+                .unwrap_or_default();
+            for line in describe_sync(&status, &devices) {
                 println!("{line}");
             }
         }
@@ -798,8 +813,8 @@ async fn workspace_sync(
     Ok(0)
 }
 
-/// `workspace sync status`, line by line.
-fn describe_sync(status: &proto::SyncStatusResult) -> Vec<String> {
+/// `workspace sync status`, line by line. `devices` names the primary and secondary device.
+fn describe_sync(status: &proto::SyncStatusResult, devices: &[proto::DeviceInfo]) -> Vec<String> {
     let mut lines = vec![format!(
         "sync: {}",
         if status.enabled { "on" } else { "off" }
@@ -817,6 +832,15 @@ fn describe_sync(status: &proto::SyncStatusResult) -> Vec<String> {
                 ""
             }
         ));
+        if let proto::Topology::Star { primary, secondary } = status.topology {
+            lines.push(format!("primary: {}", describe_device(primary, devices)));
+            if let Some(secondary) = secondary {
+                lines.push(format!(
+                    "secondary: {}",
+                    describe_device(secondary, devices)
+                ));
+            }
+        }
         lines.push(format!(
             "bridge: {}",
             if status.bridge_available {
@@ -833,6 +857,28 @@ fn describe_sync(status: &proto::SyncStatusResult) -> Vec<String> {
         lines.push(format!("last error: {error}"));
     }
     lines
+}
+
+/// A role holder as `workspace sync status` prints it: `name (id)`, marked when it is this
+/// device; the bare id when the ledger does not name it.
+fn describe_device(id: grain_id::GrainId, devices: &[proto::DeviceInfo]) -> String {
+    match devices.iter().find(|d| d.device_id == id) {
+        Some(d) if d.this_device => format!("{} ({id}, this device)", d.name),
+        Some(d) => format!("{} ({id})", d.name),
+        None => id.to_string(),
+    }
+}
+
+/// The role `device list` shows beside a device, from the server's sync status.
+fn device_role(id: grain_id::GrainId, topology: &proto::Topology) -> &'static str {
+    match topology {
+        proto::Topology::Star { primary, .. } if *primary == id => "  primary",
+        proto::Topology::Star {
+            secondary: Some(secondary),
+            ..
+        } if *secondary == id => "  secondary",
+        _ => "",
+    }
 }
 
 /// Render the server's workspace as the CLI prints it: `root state`.
@@ -1107,6 +1153,76 @@ fn describe_update(
 mod tests {
     use super::*;
     use clap::Parser;
+
+    fn device(name: &str, this_device: bool) -> proto::DeviceInfo {
+        proto::DeviceInfo {
+            device_id: grain_id::GrainId::random(),
+            name: name.to_owned(),
+            node_id: None,
+            priority: 1,
+            retired_at: None,
+            this_device,
+        }
+    }
+
+    fn synced(topology: proto::Topology) -> proto::SyncStatusResult {
+        proto::SyncStatusResult {
+            enabled: true,
+            workspace_id: Some(grain_id::GrainId::random()),
+            peers: 2,
+            topology,
+            ..proto::SyncStatusResult::not_synced()
+        }
+    }
+
+    #[test]
+    fn sync_status_names_the_primary_and_secondary_device() {
+        let (me, other) = (device("me@host", true), device("other@host", false));
+        let status = synced(proto::Topology::Star {
+            primary: other.device_id,
+            secondary: Some(me.device_id),
+        });
+        let lines = describe_sync(&status, &[me.clone(), other.clone()]);
+        assert!(lines.contains(&format!("primary: other@host ({})", other.device_id)));
+        assert!(lines.contains(&format!(
+            "secondary: me@host ({}, this device)",
+            me.device_id
+        )));
+    }
+
+    #[test]
+    fn sync_status_shows_a_bare_id_for_an_unknown_device_and_no_roles_in_a_mesh() {
+        let id = grain_id::GrainId::random();
+        let lines = describe_sync(
+            &synced(proto::Topology::Star {
+                primary: id,
+                secondary: None,
+            }),
+            &[],
+        );
+        assert!(lines.contains(&format!("primary: {id}")));
+        assert!(!lines.iter().any(|l| l.starts_with("secondary:")));
+
+        let lines = describe_sync(&synced(proto::Topology::Mesh), &[]);
+        assert!(!lines.iter().any(|l| l.starts_with("primary:")));
+    }
+
+    #[test]
+    fn device_list_marks_the_role_holders() {
+        let (a, b, c) = (
+            grain_id::GrainId::random(),
+            grain_id::GrainId::random(),
+            grain_id::GrainId::random(),
+        );
+        let star = proto::Topology::Star {
+            primary: a,
+            secondary: Some(b),
+        };
+        assert_eq!(device_role(a, &star), "  primary");
+        assert_eq!(device_role(b, &star), "  secondary");
+        assert_eq!(device_role(c, &star), "");
+        assert_eq!(device_role(a, &proto::Topology::Mesh), "");
+    }
 
     /// The composition every app binary uses: an app-owned subcommand enum whose framework
     /// verbs ride in on a flattened variant (spec decision 2).

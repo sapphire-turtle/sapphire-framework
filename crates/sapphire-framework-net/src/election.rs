@@ -3,8 +3,10 @@
 //! OSPF's DR/BDR election, minus the consensus: every bridge computes the roles from the
 //! Hellos it hears, and two bridges with different views may disagree for a while. That is
 //! accepted by design (spec decision 2): the work the primary device does is idempotent.
-//! Claims make the election non-preemptive — a device that holds a role keeps it while it
-//! is heard, whoever turns up.
+//! Claims keep a role where it is — a device that holds one keeps it while it is heard —
+//! with one exception: a device of strictly higher ledger priority takes the primary role
+//! over. Availability and id never do, so a device waking from sleep with the same
+//! priority cannot make the role flap.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -45,7 +47,10 @@ fn best(pool: &[&Candidate], pick: impl Fn(&Candidate) -> bool) -> Option<GrainI
 /// Elect the primary and secondary device among `candidates`.
 ///
 /// Primary: the best current claimant; else, if `promote`, the best secondary claimant; else
-/// the best candidate. Secondary: the same over the rest, with secondary claims.
+/// the best candidate. A candidate of strictly higher priority than that device takes the
+/// role over: priority is the ledger's, set by hand, so it says where the role belongs, and
+/// it does not change on its own the way availability does. Secondary: the same over the
+/// rest, with secondary claims, and without preemption.
 ///
 /// `promote` gates promotion: a secondary claim only shows the primary device is gone if a
 /// primary claim was seen before. Otherwise the claim may be provisional (the primary
@@ -61,7 +66,14 @@ pub fn elect(candidates: &[Candidate], promote: bool) -> Roles {
                 None
             }
         })
-        .or_else(|| best(&eligible, |_| true));
+        .or_else(|| best(&eligible, |_| true))
+        .map(|incumbent| {
+            let held = eligible
+                .iter()
+                .find(|c| c.device_id == incumbent)
+                .map_or(0, |c| c.priority);
+            best(&eligible, |c| c.priority > held).unwrap_or(incumbent)
+        });
     let rest: Vec<&Candidate> = eligible
         .iter()
         .copied()
@@ -237,12 +249,36 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_claim_survives_a_higher_ranked_newcomer() {
+    fn an_existing_claim_survives_a_newcomer_of_equal_priority() {
         let id = ids(2);
         let mut holder = cand(id[0], 1);
         holder.claims_primary = true;
-        let newcomer = cand(id[1], 9);
+        let mut newcomer = cand(id[1], 1); // higher id and availability, same priority
+        newcomer.availability = Some(9);
         let roles = elect(&[holder, newcomer], false);
+        assert_eq!(roles.primary, Some(id[0]));
+        assert_eq!(roles.secondary, Some(id[1]));
+    }
+
+    #[test]
+    fn a_higher_priority_newcomer_takes_the_primary_role_over() {
+        let id = ids(3);
+        let mut holder = cand(id[1], 1);
+        holder.claims_primary = true;
+        let mut secondary = cand(id[2], 1);
+        secondary.claims_secondary = true;
+        let newcomer = cand(id[0], 9); // lowest id: priority alone decides
+        let roles = elect(&[holder, secondary, newcomer], true);
+        assert_eq!(roles.primary, Some(id[0]));
+        assert_eq!(roles.secondary, Some(id[2]), "the secondary keeps its role");
+    }
+
+    #[test]
+    fn a_higher_priority_device_takes_over_from_a_promoted_secondary() {
+        let id = ids(2);
+        let mut secondary = cand(id[1], 1);
+        secondary.claims_secondary = true;
+        let roles = elect(&[secondary, cand(id[0], 9)], true);
         assert_eq!(roles.primary, Some(id[0]));
         assert_eq!(roles.secondary, Some(id[1]));
     }
@@ -252,7 +288,9 @@ mod tests {
         let id = ids(3);
         let mut secondary = cand(id[0], 1);
         secondary.claims_secondary = true;
-        let roles = elect(&[secondary, cand(id[1], 1), cand(id[2], 9)], true);
+        let mut better = cand(id[2], 1); // outranks it, but only by availability and id
+        better.availability = Some(9);
+        let roles = elect(&[secondary, cand(id[1], 1), better], true);
         assert_eq!(roles.primary, Some(id[0]));
         assert_eq!(roles.secondary, Some(id[2]));
     }
@@ -303,12 +341,46 @@ mod tests {
             "this host is not a candidate while waiting"
         );
 
-        let (out, roles) = elector.step(t0 + Duration::from_secs(41), &own, &[peer]);
+        let (out, roles) = elector.step(t0 + Duration::from_secs(41), &own, &[peer.clone()]);
         assert_eq!(
             roles[&ws].primary,
-            Some(id[0]),
-            "no preemption after the wait either"
+            Some(id[1]),
+            "after the wait, its higher priority takes the role over"
         );
+        assert_eq!(out.primary, vec![ws], "and it claims it");
+
+        // The old holder, hearing both claims, gives the role up.
+        let mut holder = Elector::new(id[0], Duration::from_secs(40));
+        let holder_own = Own {
+            priority: 1,
+            availability: None,
+            hosting: vec![ws],
+        };
+        holder.step(t0, &holder_own, &[]);
+        let (held, _) = holder.step(t0 + Duration::from_secs(41), &holder_own, &[]);
+        assert_eq!(held.primary, vec![ws], "alone, it holds the role");
+        let (given_up, roles) = holder.step(t0 + Duration::from_secs(51), &holder_own, &[out]);
+        assert_eq!(roles[&ws].primary, Some(id[1]));
+        assert!(given_up.primary.is_empty(), "it drops its claim");
+        assert_eq!(given_up.secondary, vec![ws], "and takes the secondary role");
+    }
+
+    #[test]
+    fn an_equal_priority_host_does_not_preempt_after_the_wait() {
+        let id = ids(2);
+        let ws = GrainId::random();
+        let t0 = Instant::now();
+        let mut elector = Elector::new(id[1], Duration::from_secs(40));
+        let own = Own {
+            priority: 1,
+            availability: Some(9),
+            hosting: vec![ws],
+        };
+        let mut peer = hello(id[0], 1, ws);
+        peer.primary = vec![ws];
+        elector.step(t0, &own, &[peer.clone()]);
+        let (out, roles) = elector.step(t0 + Duration::from_secs(41), &own, &[peer]);
+        assert_eq!(roles[&ws].primary, Some(id[0]), "no preemption");
         assert_eq!(out.secondary, vec![ws], "it takes the free secondary role");
     }
 
@@ -579,8 +651,52 @@ mod tests {
         assert_eq!(b_hello.secondary, vec![ws]);
         assert!(c_hello.primary.is_empty() && c_hello.secondary.is_empty());
 
-        // A vanishes: B takes over although C outranks it.
-        let (out, roles) = b.step(t0, &own_b, &[c_hello]);
+        // A vanishes: C outranks B by priority, so C takes the role, not the secondary.
+        let (out, roles) = b.step(t0, &own_b, &[c_hello.clone()]);
+        assert_eq!(roles[&ws].primary, Some(c_id));
+        assert!(out.primary.is_empty());
+        assert_eq!(out.secondary, vec![ws], "B stays the secondary");
+        let (out, roles) = c.step(t0, &own_c, &[out]);
+        assert_eq!(roles[&ws].primary, Some(c_id));
+        assert_eq!(out.primary, vec![ws]);
+    }
+
+    #[test]
+    fn the_secondary_takes_over_from_a_vanished_primary_among_equals() {
+        let id = ids(3);
+        let (b_id, c_id, a_id) = (id[0], id[1], id[2]);
+        let ws = GrainId::random();
+        let t0 = Instant::now();
+        let mut a = Elector::new(a_id, Duration::ZERO);
+        let mut b = Elector::new(b_id, Duration::ZERO);
+        let mut c = Elector::new(c_id, Duration::ZERO);
+        let own = Own {
+            priority: 1,
+            availability: None,
+            hosting: vec![ws],
+        };
+
+        // A and B converge first: A primary, B secondary.
+        let mut a_hello = hello(a_id, 1, ws);
+        let mut b_hello = hello(b_id, 1, ws);
+        for _ in 0..4 {
+            a_hello = a.step(t0, &own, &[b_hello.clone()]).0;
+            b_hello = b.step(t0, &own, &[a_hello.clone()]).0;
+        }
+        assert_eq!(a_hello.primary, vec![ws]);
+        assert_eq!(b_hello.secondary, vec![ws]);
+
+        // C outranks B by id only and arrives late: it gets no role.
+        let mut c_hello = hello(c_id, 1, ws);
+        for _ in 0..3 {
+            c_hello = c.step(t0, &own, &[a_hello.clone(), b_hello.clone()]).0;
+            a_hello = a.step(t0, &own, &[b_hello.clone(), c_hello.clone()]).0;
+            b_hello = b.step(t0, &own, &[a_hello.clone(), c_hello.clone()]).0;
+        }
+        assert!(c_hello.primary.is_empty() && c_hello.secondary.is_empty());
+
+        // A vanishes: B takes over although C outranks it by id.
+        let (out, roles) = b.step(t0, &own, &[c_hello]);
         assert_eq!(roles[&ws].primary, Some(b_id));
         assert_eq!(out.primary, vec![ws]);
     }

@@ -48,10 +48,13 @@ election weighs two things: a manual **priority** (0 opts a device out) and a me
 3. **Per workspace.** Candidates for a workspace are the devices whose app server for that
    workspace is online. A device that does not run agent is never agent's primary device.
    So no workspace is ever left without a path.
-4. **Non-preemptive, like OSPF.** A primary device keeps the role while it stays
-   reachable, even when a higher-ranked device appears. The role moves only when its holder
-   disappears. This is what keeps a sleeping-and-waking desktop from making the topology
-   flap.
+4. **Non-preemptive, like OSPF — except by priority.** A primary device keeps the role
+   while it stays reachable, even when a device that ranks higher by availability or id
+   appears. This is what keeps a sleeping-and-waking desktop from making the topology flap.
+   A device of strictly higher ledger priority does take the primary role over: priority is
+   set by hand to say where the role belongs (where background work such as an agent's
+   autonomous sessions runs), and it does not change on its own. Without this a restart of
+   the intended device handed the role to another one for good. (Amended 2026-12-10.)
 5. **Availability travels in Hello, not in the ledger.** Only reachable devices are
    candidates, and every reachable device can say its own availability. The ledger (synced)
    holds only what a person sets, the priority. Nothing measured is written into synced
@@ -276,7 +279,8 @@ and `sapphire-<app> status` prints it.
   1. With A primary, an edit on B reaches C, and B and C hold no session with each other.
   2. With A stopped, the secondary takes over, and edits still arrive with no gap longer than
      a dial pass. (Not enforced by a test.)
-  3. A returns and does **not** take the role back (non-preemption).
+  3. A returns and takes the role back, because it outranks S by priority (amended
+     2026-12-10; it used to assert non-preemption).
   4. B and C, which the top-priority device does not host, elect among themselves and sync
      directly. Cross-workspace isolation is covered by the `Elector` unit test
      `a_peer_not_hosting_the_workspace_is_not_a_candidate`, because the test harness runs

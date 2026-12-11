@@ -141,7 +141,8 @@ pub enum DeviceCommand {
         name: String,
     },
     /// Show or set a device's election priority (0-255; 0 = never primary or secondary).
-    /// The election is non-preemptive: raising a priority does not move a role already held.
+    /// A device of strictly higher priority takes the primary role over from its holder;
+    /// equal priorities never move a role already held.
     Priority {
         /// The device's name or id.
         selector: String,

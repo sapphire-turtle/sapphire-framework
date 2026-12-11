@@ -3,7 +3,7 @@
 //! Bridges elect a primary and a secondary device per workspace from the priorities their
 //! Hellos carry. An app server that holds neither role syncs only with those two hubs; with
 //! no candidates every device falls back to the mesh. These tests drive real hosts on one
-//! loopback network through relay, takeover, no preemption, an election among a
+//! loopback network through relay, takeover, preemption by priority, an election among a
 //! workspace's own hosts, and the all-zero mesh fallback.
 
 mod common;
@@ -161,7 +161,7 @@ async fn the_secondary_takes_over_when_the_primary_device_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_returning_device_does_not_take_the_role_back() {
+async fn a_returning_higher_priority_device_takes_the_role_back() {
     let net = LoopbackNetwork::new();
     let mut hosts = common::star_hosts(
         &net,
@@ -183,20 +183,21 @@ async fn a_returning_device_does_not_take_the_role_back() {
     // `restart` leaves sync disabled; enable it the way `star_hosts` does.
     common::enable_sync_after_restart(&a).await;
 
-    // A, back and hearing the others, must first agree that S holds the role.
+    // A outranks S by priority, so once it has waited out its start it takes the role
+    // back, and every host agrees.
     let mut all: Vec<&common::Host> = hosts.iter().collect();
     all.push(&a);
-    common::await_primary(&all, s_id).await;
+    common::await_primary(&all, a_id).await;
 
-    // Several dead intervals later, S still holds it. A fixed sleep on purpose: this proves
-    // that something does *not* happen, and the check after it is one snapshot, not a poll
+    // Several dead intervals later, A still holds it: the handover settles rather than
+    // flapping. A fixed sleep on purpose: the check after it is one snapshot, not a poll
     // that could wait out a flip and back.
     tokio::time::sleep(Duration::from_secs(3)).await;
     for host in &all {
         assert_eq!(
             primary(host).await,
-            Some(s_id),
-            "{} no longer reports S as primary",
+            Some(a_id),
+            "{} no longer reports A as primary",
             host.node_id()
         );
     }

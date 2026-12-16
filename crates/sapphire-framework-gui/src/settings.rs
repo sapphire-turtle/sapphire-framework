@@ -2,7 +2,7 @@
 //! settings schema makes, and About, as a list and a page, wired to a [`FrameworkClient`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::Health;
 use crate::client::{
@@ -382,7 +382,7 @@ impl Settings {
     /// The list: headings, entries and gaps, in order, in the language installed in `ctx`.
     /// A page with a draft is marked.
     fn list(&self, ctx: &egui::Context) -> Vec<ListItem<Page>> {
-        let dirty = self.drafts.dirty_sections();
+        let dirty = self.drafts.dirty_sections(self.ws_root());
         let config = |placement: Placement| -> Vec<ListItem<Page>> {
             self.pages
                 .iter()
@@ -538,6 +538,14 @@ impl Settings {
         if let Some(command) = command {
             self.send(command, origin);
         }
+    }
+
+    /// The root of the workspace the app server serves, when it serves one (#337).
+    fn ws_root(&self) -> Option<&Path> {
+        self.workspace
+            .as_ref()
+            .and_then(|ws| ws.as_ref())
+            .map(|root| root.as_path())
     }
 
     /// Render the page of `section`; `false` when the loaded schema has no such section.
@@ -1053,7 +1061,7 @@ mod tests {
         settings.loaded(config_state());
         settings
             .drafts
-            .get_mut("Network", Scope::Device)
+            .get_mut("Network", Scope::Device, None)
             .unset("net.discovery");
         let labels = entry_labels(&settings);
         assert!(labels.contains(&"Network •".to_owned()), "{labels:?}");
@@ -1090,7 +1098,7 @@ mod tests {
         settings.loaded(config_state());
         settings
             .drafts
-            .get_mut("Network", Scope::Device)
+            .get_mut("Network", Scope::Device, None)
             .unset("net.discovery");
         let mut snapshot = rich();
         settings.track_workspace(&snapshot);
@@ -1104,7 +1112,11 @@ mod tests {
         settings.track_workspace(&snapshot);
         assert_eq!(loads(&settings), 1);
         settings.loaded(config_state());
-        assert_eq!(settings.drafts.dirty_sections().len(), 1, "drafts survive");
+        assert_eq!(
+            settings.drafts.dirty_sections(None).len(),
+            1,
+            "drafts survive"
+        );
     }
 
     #[test]

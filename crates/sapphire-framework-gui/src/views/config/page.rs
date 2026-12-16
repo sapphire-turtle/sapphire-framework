@@ -1,6 +1,7 @@
 //! One settings page: a schema section, a tab per scope, a row per key.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use crate::theme::Swatch;
 use sapphire_bridge_api::settings::Apply;
@@ -45,6 +46,9 @@ pub(crate) struct ConfigPage {
     secrets: Vec<(String, String)>,
     ctx: Option<egui::Context>,
     sent: Option<Sent>,
+    /// The root of the workspace the server served when the last write was sent (#337),
+    /// so the outcome reverts the draft of that workspace, not a later one.
+    workspace: Option<PathBuf>,
 }
 
 impl ConfigPage {
@@ -60,6 +64,7 @@ impl ConfigPage {
             secrets: Vec::new(),
             ctx: None,
             sent: None,
+            workspace: None,
         }
     }
 
@@ -106,6 +111,9 @@ impl ConfigPage {
             return out;
         };
         let workspace = server.current.is_some();
+        // The workspace tab's draft is keyed by the served workspace's root (#337), so
+        // switching workspaces shows the other one's draft, not the one just left.
+        let ws_root = server.current.as_ref().map(|c| c.root.as_path());
 
         // Tabs. An unusable open tab yields to the first usable one; its draft is kept.
         let tabs: Vec<ScopeTab<Scope>> = spec
@@ -116,7 +124,7 @@ impl ConfigPage {
                     .enabled(tab_enabled(scope, workspace))
                     .dirty(
                         drafts
-                            .get(&spec.section, scope)
+                            .get(&spec.section, scope, ws_root)
                             .is_some_and(|d| !d.is_empty()),
                     )
             })
@@ -138,7 +146,7 @@ impl ConfigPage {
             .filter_map(|key| state.schema.iter().find(|d| d.key == *key))
             .filter(|d| d.allows(tab))
             .collect();
-        let draft = drafts.get_mut(&spec.section, tab);
+        let draft = drafts.get_mut(&spec.section, tab, ws_root);
         self.changed = draft.on_reload(state, tab);
         ui.add_space(4.0);
 
@@ -227,7 +235,7 @@ impl ConfigPage {
         if lines.is_none() {
             self.errors.1.clear();
         }
-        let draft = drafts.get(&spec.section, tab);
+        let draft = drafts.get(&spec.section, tab, ws_root);
         let has_draft = draft.is_some_and(|d| !d.is_empty());
         let valid = draft.is_some_and(|d| d.valid());
         ui.horizontal(|ui| {
@@ -238,7 +246,7 @@ impl ConfigPage {
                 )
                 .clicked()
             {
-                drafts.get_mut(&spec.section, tab).revert();
+                drafts.get_mut(&spec.section, tab, ws_root).revert();
                 self.errors.0.clear();
             }
             if ui
@@ -248,20 +256,27 @@ impl ConfigPage {
                 )
                 .clicked()
             {
-                out = self.apply(drafts).or(out.take());
+                out = self.apply(drafts, ws_root).or(out.take());
             }
         });
         out
     }
 
     /// The write the open tab's draft makes, when it has one and every field parses.
-    pub(crate) fn apply(&mut self, drafts: &mut Drafts) -> Option<Command> {
-        let draft = drafts.get(&self.section, self.tab)?;
+    /// `workspace` is the root of the workspace the server serves, when it serves one
+    /// (#337).
+    pub(crate) fn apply(
+        &mut self,
+        drafts: &mut Drafts,
+        workspace: Option<&Path>,
+    ) -> Option<Command> {
+        let draft = drafts.get(&self.section, self.tab, workspace)?;
         if draft.is_empty() || !draft.valid() {
             return None;
         }
         let (set, unset) = draft.batch(self.tab)?;
         self.sent = Some(Sent::Write(self.tab));
+        self.workspace = workspace.map(Path::to_path_buf);
         self.errors = Default::default();
         Some(Command::ConfigWrite {
             scope: self.tab,
@@ -295,7 +310,8 @@ impl ConfigPage {
                         ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
                     }
                 }
-                drafts.get_mut(&self.section, scope).revert();
+                let ws_root = self.workspace.as_deref();
+                drafts.get_mut(&self.section, scope, ws_root).revert();
                 self.errors = Default::default();
                 self.changed.clear();
             }
@@ -422,7 +438,7 @@ mod tests {
             });
             assert_eq!(page.tab, tab);
         }
-        assert!(drafts.dirty_sections().is_empty());
+        assert!(drafts.dirty_sections(None).is_empty());
     }
 
     #[test]
@@ -430,7 +446,7 @@ mod tests {
         let (state, snapshot) = (state(), snapshot(false));
         let spec = spec(&state);
         let mut drafts = Drafts::default();
-        drafts.get_mut("S", Scope::Workspace).unset("k.bool");
+        drafts.get_mut("S", Scope::Workspace, None).unset("k.bool");
         let mut page = ConfigPage::new("S");
         page.tab = Scope::Workspace;
         page.errors
@@ -447,7 +463,7 @@ mod tests {
         assert!(!drawn.contains("workspace-only error"));
         assert!(drawn.contains("No workspace is selected"), "{drawn}");
         assert!(
-            !drafts.get("S", Scope::Workspace).unwrap().is_empty(),
+            !drafts.get("S", Scope::Workspace, None).unwrap().is_empty(),
             "the workspace draft waits"
         );
 
@@ -487,7 +503,7 @@ mod tests {
         let (state, snapshot) = (state(), snapshot(false));
         let spec = spec(&state);
         let mut drafts = Drafts::default();
-        drafts.get_mut("S", Scope::Device).unset("k.bool");
+        drafts.get_mut("S", Scope::Device, None).unset("k.bool");
         let ctx = crate::test_support::japanese_ctx();
         let mut page = ConfigPage::new("S");
         let drawn = drawn_text_in(&ctx, |ui| {
@@ -511,12 +527,14 @@ mod tests {
         let spec = spec(&state);
         let mut drafts = Drafts::default();
         let mut page = ConfigPage::new("S");
-        assert!(page.apply(&mut drafts).is_none(), "nothing drafted");
+        assert!(page.apply(&mut drafts, None).is_none(), "nothing drafted");
         let kind = Kind::Int { min: 1, max: 9 };
-        drafts.get_mut("S", Scope::Device).set("k.int", &kind, "3");
-        drafts.get_mut("S", Scope::Device).unset("k.bool");
         drafts
-            .get_mut("S", Scope::Workgroup)
+            .get_mut("S", Scope::Device, None)
+            .set("k.int", &kind, "3");
+        drafts.get_mut("S", Scope::Device, None).unset("k.bool");
+        drafts
+            .get_mut("S", Scope::Workgroup, None)
             .set("k.int", &kind, "4");
         render([600.0, 1600.0], |ui| {
             assert!(
@@ -524,7 +542,7 @@ mod tests {
                     .is_none()
             );
         });
-        match page.apply(&mut drafts) {
+        match page.apply(&mut drafts, None) {
             Some(Command::ConfigWrite { scope, set, unset }) => {
                 assert_eq!(scope, Scope::Device);
                 assert_eq!(set.len(), 1);
@@ -538,8 +556,10 @@ mod tests {
         }
 
         // An invalid field holds Apply back.
-        drafts.get_mut("S", Scope::Device).set("k.int", &kind, "99");
-        assert!(page.apply(&mut drafts).is_none());
+        drafts
+            .get_mut("S", Scope::Device, None)
+            .set("k.int", &kind, "99");
+        assert!(page.apply(&mut drafts, None).is_none());
     }
 
     #[test]
@@ -552,9 +572,9 @@ mod tests {
             page.ui(ui, &cx(&snapshot), &spec, &state, &mut drafts);
         });
         drafts
-            .get_mut("S", Scope::Device)
+            .get_mut("S", Scope::Device, None)
             .set("k.url", &Kind::Url, "https://y");
-        assert!(page.apply(&mut drafts).is_some());
+        assert!(page.apply(&mut drafts, None).is_some());
         let err = CommandError {
             message: "rejected".into(),
             fields: vec![
@@ -571,19 +591,19 @@ mod tests {
         page.on_outcome(&Err(err), &mut drafts);
         assert_eq!(page.errors.0["k.url"], "unreachable host");
         assert_eq!(page.errors.1, ["rejected", "other.key: bad"]);
-        assert!(!drafts.get("S", Scope::Device).unwrap().is_empty());
+        assert!(!drafts.get("S", Scope::Device, None).unwrap().is_empty());
         let drawn = drawn_text(|ui| {
             page.ui(ui, &cx(&snapshot), &spec, &state, &mut drafts);
         });
         assert!(drawn.contains("unreachable host") && drawn.contains("other.key: bad"));
 
         // Applied again, and written: the draft and the errors go.
-        assert!(page.apply(&mut drafts).is_some());
+        assert!(page.apply(&mut drafts, None).is_some());
         page.on_outcome(
             &Ok(CommandOutput::Written(ConfigWriteResult::default())),
             &mut drafts,
         );
-        assert!(drafts.dirty_sections().is_empty());
+        assert!(drafts.dirty_sections(None).is_empty());
         assert_eq!(page.errors, Default::default());
     }
 
@@ -592,11 +612,17 @@ mod tests {
         let mut drafts = Drafts::default();
         let mut page = ConfigPage::new("S");
         drafts
-            .get_mut("S", Scope::Device)
+            .get_mut("S", Scope::Device, None)
             .set("k.secret", &Kind::Secret, "hunter2");
-        assert!(page.apply(&mut drafts).is_some());
+        assert!(page.apply(&mut drafts, None).is_some());
         page.on_outcome(&Ok(CommandOutput::Written(Default::default())), &mut drafts);
-        assert!(drafts.get("S", Scope::Device).unwrap().edits.is_empty());
+        assert!(
+            drafts
+                .get("S", Scope::Device, None)
+                .unwrap()
+                .edits
+                .is_empty()
+        );
     }
 
     #[test]
@@ -629,7 +655,7 @@ mod tests {
 
         // Applied and written while the page is not drawn (another page is open, or the
         // section is gone after the reload): the typing goes all the same.
-        assert!(page.apply(&mut drafts).is_some());
+        assert!(page.apply(&mut drafts, None).is_some());
         page.on_outcome(&Ok(CommandOutput::Written(Default::default())), &mut drafts);
         let kept = remembered(&ctx, id);
         assert!(!kept.iter().any(|t| t.contains("hunter2")), "{kept:?}");
@@ -640,7 +666,7 @@ mod tests {
         let (state, snapshot) = (state(), snapshot(true));
         let spec = spec(&state);
         let mut drafts = Drafts::default();
-        drafts.get_mut("S", Scope::Device).unset("k.bool");
+        drafts.get_mut("S", Scope::Device, None).unset("k.bool");
         let mut page = ConfigPage::new("S");
         let drawn = drawn_text(|ui| {
             page.ui(ui, &cx(&snapshot), &spec, &state, &mut drafts);
@@ -662,7 +688,7 @@ mod tests {
         let (mut state, snapshot) = (state(), snapshot(true));
         let spec = spec(&state);
         let mut drafts = Drafts::default();
-        let d = drafts.get_mut("S", Scope::Device);
+        let d = drafts.get_mut("S", Scope::Device, None);
         d.set("k.bool", &Kind::Bool, "false");
         d.observe(&state, Scope::Device);
         state.by_scope.get_mut(&Scope::Device).unwrap()[0].value =

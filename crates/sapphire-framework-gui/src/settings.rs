@@ -144,6 +144,8 @@ pub struct Settings {
     /// The delivery the tests say was heard, instead of the client's.
     #[cfg(test)]
     pub(crate) test_delivered: Option<crate::Delivered>,
+    /// When this device last saved, for the indicator beside a Save button (#433).
+    saved: Option<jiff::Timestamp>,
 }
 
 impl Settings {
@@ -181,6 +183,7 @@ impl Settings {
             test_snapshot: None,
             #[cfg(test)]
             test_delivered: None,
+            saved: None,
         }
     }
 
@@ -734,6 +737,24 @@ impl Settings {
         #[cfg(not(test))]
         let last = self.client.last_delivered();
         crate::Delivery::of(&self.snapshot(), last.as_ref())
+    }
+
+    /// Note that this device just saved, so the indicator beside a Save button waits for
+    /// a delivery *after* this moment rather than showing an older ✓. Call it once the
+    /// save's call has returned, before the workspace's watcher has had time to notice.
+    pub fn note_saved(&mut self) {
+        self.saved = Some(jiff::Timestamp::now());
+    }
+
+    /// Whether the last save has reached a peer, for an edit screen's own indicator;
+    /// `None` when the workspace is not synced (or the app server is not up), and then
+    /// nothing is drawn.
+    pub fn save_delivery(&self) -> Option<crate::SaveDelivery> {
+        #[cfg(test)]
+        let last = self.test_delivered.clone();
+        #[cfg(not(test))]
+        let last = self.client.last_delivered();
+        crate::SaveDelivery::of(&self.snapshot(), self.saved, last.as_ref())
     }
 
     /// The latest snapshot (in the tests, the one they set).

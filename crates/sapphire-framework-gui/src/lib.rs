@@ -45,6 +45,7 @@ pub mod mobile;
 #[cfg(feature = "package")]
 pub mod package;
 pub mod platform;
+mod save_indicator;
 mod settings;
 mod shell;
 pub mod views;
@@ -70,8 +71,9 @@ pub use corundum_framework_gui::tr;
 pub use corundum_framework_gui::{Action, COMPACT_WIDTH, Destination, Side};
 /// The system CJK fallback font and the Lucide icons, from corundum-framework-gui (shared with asteria).
 pub use corundum_framework_gui::{fonts, icons, theme};
-pub use delivery::{Delivered, Delivery};
+pub use delivery::{Delivered, Delivery, SaveDelivery};
 pub use health::Health;
+pub use save_indicator::save_indicator;
 pub use settings::{Settings, SettingsSection};
 pub use shell::{Shell, ShellApp};
 

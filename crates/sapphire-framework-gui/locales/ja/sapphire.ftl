@@ -245,3 +245,13 @@ sapphire-join-button = 参加
 sapphire-workspaces-join = ワークスペースに参加する
 sapphire-workspaces-join-hint = メンバーのデバイスで「設定 › デバイス › 招待」から発行したチケットを使います。
 sapphire-appearance-use-workspace = ワークスペースの設定を使う
+
+# 保存ボタンの横に出す指標（#433）: その保存が送信済みか。
+sapphire-save-syncing = 保存中…
+sapphire-save-syncing-tooltip = この保存を接続中の端末へ送っています。「保存済み」になるまでアプリを開いたままにしてください。
+sapphire-save-stuck = 未送信 — 接続中のピアなし
+sapphire-save-stuck-tooltip = この保存はまだこの端末にしかありません。このワークスペースのほかの端末がオンラインになると送られます。
+sapphire-save-synced = 保存済み
+sapphire-save-synced-tooltip = 送信待ちの編集はありません。
+sapphire-save-synced-to = { $peer } に保存済み · { $time }
+sapphire-save-delivered-tooltip = この保存はほかの端末に届いています。閉じても大丈夫です。

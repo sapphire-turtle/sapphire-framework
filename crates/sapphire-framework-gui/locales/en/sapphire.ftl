@@ -254,3 +254,13 @@ sapphire-join-button = Join
 sapphire-workspaces-join = Join a workspace
 sapphire-workspaces-join-hint = With a ticket from Settings › Devices › Invite on one of its devices.
 sapphire-appearance-use-workspace = Use the workspace's
+
+# The indicator beside an app's Save button (#433): whether that save has left.
+sapphire-save-syncing = Saving…
+sapphire-save-syncing-tooltip = Sending this save to a connected device. Keep the app open until it says saved.
+sapphire-save-stuck = Not sent — no peer connected
+sapphire-save-stuck-tooltip = This save is only on this device. It is sent when another device of the workspace is online.
+sapphire-save-synced = Saved
+sapphire-save-synced-tooltip = Nothing waits to be sent.
+sapphire-save-synced-to = Saved to { $peer } · { $time }
+sapphire-save-delivered-tooltip = This save has reached another device: it is safe to close.

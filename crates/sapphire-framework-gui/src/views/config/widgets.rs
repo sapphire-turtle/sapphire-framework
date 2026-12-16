@@ -8,9 +8,16 @@ use corundum_framework_gui::tr;
 use super::model::{Edit, parse_text};
 
 /// The id of `key`'s secret field on `scope`'s tab of `section`, the same wherever it is
-/// drawn, so a successful write can clear what egui kept of the typing.
-pub(crate) fn secret_id(section: &str, scope: Scope, key: &str) -> egui::Id {
-    egui::Id::unique(("sapphire-config-secret", section, scope, key))
+/// drawn, so a successful write can clear what egui kept of the typing. `workspace` is the
+/// root of the workspace the Workspace tab belongs to (#337), so a secret's typing state
+/// does not bleed across a workspace switch; `None` for the other tabs.
+pub(crate) fn secret_id(
+    section: &str,
+    scope: Scope,
+    key: &str,
+    workspace: Option<&str>,
+) -> egui::Id {
+    egui::Id::unique(("sapphire-config-secret", section, scope, key, workspace))
 }
 
 /// Render `def`'s widget on `scope`'s tab, showing the drafted text when there is a draft
@@ -24,6 +31,7 @@ pub(crate) fn value_widget(
     shown: Option<&EntryValue>,
     draft: Option<&Edit>,
     enabled: bool,
+    ws_tag: Option<&str>,
 ) -> Option<Edit> {
     // A drafted unset shows what the key falls back to: the default.
     let default = def.default.clone().map(EntryValue::Value);
@@ -43,7 +51,7 @@ pub(crate) fn value_widget(
     // One id for the text fields; a secret's is [`secret_id`], so its stored state can be
     // found and cleared.
     let id = match def.kind {
-        Kind::Secret => secret_id(&def.section, scope, &def.key),
+        Kind::Secret => secret_id(&def.section, scope, &def.key, ws_tag),
         _ => ui.make_persistent_id(&def.key),
     };
     let changed = ui
@@ -245,8 +253,16 @@ pub(crate) mod tests {
                 for enabled in [true, false] {
                     ui.push_id((&def.key, enabled), |ui| {
                         assert!(
-                            value_widget(ui, def, Scope::Device, shown.as_ref(), None, enabled)
-                                .is_none()
+                            value_widget(
+                                ui,
+                                def,
+                                Scope::Device,
+                                shown.as_ref(),
+                                None,
+                                enabled,
+                                None
+                            )
+                            .is_none()
                         );
                     });
                 }
@@ -272,6 +288,7 @@ pub(crate) mod tests {
                 Some(&leaked),
                 Some(&typed),
                 true,
+                None,
             );
         });
         assert!(!drawn.contains("server-value") && !drawn.contains("typed-secret"));
@@ -283,6 +300,7 @@ pub(crate) mod tests {
                 Some(&EntryValue::Secret(SecretState::Set)),
                 None,
                 true,
+                None,
             );
         });
         assert!(drawn.contains("set"), "the hint says it is set: {drawn}");
@@ -316,9 +334,9 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                id.set(secret_id("S", Scope::Device, "k.secret"));
+                id.set(secret_id("S", Scope::Device, "k.secret", None));
                 if let Some(edit) =
-                    value_widget(ui, &secret, Scope::Device, None, draft.as_ref(), true)
+                    value_widget(ui, &secret, Scope::Device, None, draft.as_ref(), true, None)
                 {
                     *draft = Some(edit);
                 }
@@ -357,7 +375,7 @@ pub(crate) mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 id.set(ui.make_persistent_id("k.int"));
                 if let Some(edit) =
-                    value_widget(ui, &int, Scope::Device, None, draft.as_ref(), true)
+                    value_widget(ui, &int, Scope::Device, None, draft.as_ref(), true, None)
                 {
                     draft = Some(edit);
                 }
@@ -389,7 +407,7 @@ pub(crate) mod tests {
         let int = def("k.int", Kind::Int { min: 3, max: 9 });
         let ctx = crate::test_support::english_ctx();
         let drawn = drawn_text_in(&ctx, |ui| {
-            value_widget(ui, &int, Scope::Device, None, None, true);
+            value_widget(ui, &int, Scope::Device, None, None, true, None);
         });
         assert!(drawn.contains("not set (3..=9)"), "{drawn}");
         assert!(
@@ -404,6 +422,7 @@ pub(crate) mod tests {
                 Some(&EntryValue::Value(Value::Int(7))),
                 None,
                 true,
+                None,
             );
         });
         assert!(drawn.lines().any(|l| l == "7"), "{drawn}");

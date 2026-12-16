@@ -1093,6 +1093,28 @@ mod tests {
     }
 
     #[test]
+    fn the_dirty_dot_follows_the_active_workspace() {
+        // #337: a workspace draft marks its page dirty only in the workspace it was
+        // typed under.
+        let (mut settings, _rt) = settings();
+        settings.loaded(config_state());
+        let a = std::path::Path::new("/x/notes");
+        settings
+            .drafts
+            .get_mut("Network", Scope::Workspace, Some(a))
+            .unset("net.discovery");
+        // In A, the page is marked.
+        settings.workspace = Some(Some(a.to_path_buf()));
+        assert!(entry_labels(&settings).contains(&"Network •".to_owned()));
+        // In B, it is not.
+        settings.workspace = Some(Some(std::path::PathBuf::from("/y/other")));
+        assert!(!entry_labels(&settings).contains(&"Network •".to_owned()));
+        // Back in A, it is marked again.
+        settings.workspace = Some(Some(a.to_path_buf()));
+        assert!(entry_labels(&settings).contains(&"Network •".to_owned()));
+    }
+
+    #[test]
     fn a_workspace_switch_reloads() {
         let (mut settings, _rt) = settings();
         settings.loaded(config_state());

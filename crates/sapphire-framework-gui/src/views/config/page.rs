@@ -51,6 +51,8 @@ pub(crate) struct ConfigPage {
     /// The workspace root the last frame drew for, to clear the Workspace tab's field
     /// errors when the selection moves (#337).
     drawn_ws: Option<PathBuf>,
+    /// The workspace tag the secret fields' ids were drawn with (#337).
+    secrets_ws: Option<String>,
 }
 
 impl ConfigPage {
@@ -67,6 +69,7 @@ impl ConfigPage {
             ctx: None,
             sent: None,
             drawn_ws: None,
+            secrets_ws: None,
         }
     }
 
@@ -83,12 +86,23 @@ impl ConfigPage {
         register(ui);
         let mut out = None;
         self.keys.clone_from(&spec.keys);
+        // The tag the Workspace tab's widget and secret ids carry: the served
+        // workspace's root as a string (#337), so their egui state does not bleed
+        // across a workspace switch.
+        let ws_tag = cx
+            .snapshot
+            .server
+            .up()
+            .and_then(|server| server.current.as_ref())
+            .map(|c| c.root.to_string_lossy().into_owned())
+            .filter(|_| self.tab == Scope::Workspace);
         self.secrets = state
             .schema
             .iter()
             .filter(|d| d.kind == Kind::Secret && spec.keys.contains(&d.key))
             .map(|d| (d.section.clone(), d.key.clone()))
             .collect();
+        self.secrets_ws = ws_tag.clone();
         self.ctx = Some(ui.ctx().clone());
         ui.horizontal(|ui| {
             if self.titled {
@@ -176,11 +190,6 @@ impl ConfigPage {
             let mut forget = false;
             // The workspace tab's widgets are per workspace, so egui's typing state
             // (cursor, undo, secrets) does not bleed across a workspace switch (#337).
-            let ws_tag = if tab == Scope::Workspace {
-                ws_root.map(|r| r.to_string_lossy().into_owned())
-            } else {
-                None
-            };
             ui.push_id(
                 (
                     spec.section.as_str(),
@@ -226,7 +235,9 @@ impl ConfigPage {
                             new_edit = Some(Edit::Unset);
                         }
                     });
-                    if let Some(e) = value_widget(ui, def, tab, shown, edit, editable) {
+                    if let Some(e) =
+                        value_widget(ui, def, tab, shown, edit, editable, ws_tag.as_deref())
+                    {
                         new_edit = Some(e);
                     }
                     if !def.doc.is_empty() {
@@ -334,7 +345,7 @@ impl ConfigPage {
                 // its typing goes now rather than then.
                 if let Some(ctx) = &self.ctx {
                     for (section, key) in &self.secrets {
-                        let id = secret_id(section, scope, key);
+                        let id = secret_id(section, scope, key, self.secrets_ws.as_deref());
                         ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
                     }
                 }
@@ -744,7 +755,7 @@ mod tests {
         let mut drafts = Drafts::default();
         let mut page = ConfigPage::new("S");
         let ctx = egui::Context::default();
-        let id = secret_id("S", Scope::Device, "k.secret");
+        let id = secret_id("S", Scope::Device, "k.secret", None);
         let mut frame = |time: f64, events: Vec<egui::Event>, page: &mut ConfigPage| {
             let input = egui::RawInput {
                 time: Some(time),

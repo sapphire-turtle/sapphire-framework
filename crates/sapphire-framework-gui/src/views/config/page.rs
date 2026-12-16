@@ -51,8 +51,6 @@ pub(crate) struct ConfigPage {
     /// The workspace root the last frame drew for, to clear the Workspace tab's field
     /// errors when the selection moves (#337).
     drawn_ws: Option<PathBuf>,
-    /// The workspace tag the secret fields' ids were drawn with (#337).
-    secrets_ws: Option<String>,
 }
 
 impl ConfigPage {
@@ -69,7 +67,6 @@ impl ConfigPage {
             ctx: None,
             sent: None,
             drawn_ws: None,
-            secrets_ws: None,
         }
     }
 
@@ -102,7 +99,6 @@ impl ConfigPage {
             .filter(|d| d.kind == Kind::Secret && spec.keys.contains(&d.key))
             .map(|d| (d.section.clone(), d.key.clone()))
             .collect();
-        self.secrets_ws = ws_tag.clone();
         self.ctx = Some(ui.ctx().clone());
         ui.horizontal(|ui| {
             if self.titled {
@@ -344,8 +340,14 @@ impl ConfigPage {
                 // not be drawn again (another page is open, or the section has gone), so
                 // its typing goes now rather than then.
                 if let Some(ctx) = &self.ctx {
+                    // The workspace the write was sent under (#337), not the one drawn
+                    // when the outcome lands: the selection may have moved on.
+                    let tag = match (scope, ws_root.as_deref()) {
+                        (Scope::Workspace, Some(root)) => Some(root.to_string_lossy().into_owned()),
+                        _ => None,
+                    };
                     for (section, key) in &self.secrets {
-                        let id = secret_id(section, scope, key, self.secrets_ws.as_deref());
+                        let id = secret_id(section, scope, key, tag.as_deref());
                         ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
                     }
                 }
@@ -746,6 +748,52 @@ mod tests {
         });
         assert!(!drawn.contains("unreachable host"), "{drawn}");
         assert!(page.errors.0.is_empty());
+    }
+
+    #[test]
+    fn a_written_secret_clears_the_workspace_it_was_sent_for() {
+        // #337: the outcome clears the secret state of the workspace the write was
+        // sent under, even if the selection moved on before it landed.
+        let (state, snapshot) = (state(), snapshot(true));
+        let spec = spec(&state);
+        let a = std::path::Path::new("/x/notes");
+        let mut drafts = Drafts::default();
+        drafts
+            .get_mut("S", Scope::Workspace, Some(a))
+            .set("k.secret", &Kind::Secret, "hunter2");
+        let mut page = ConfigPage::new("S");
+        page.tab = Scope::Workspace;
+        let ctx = egui::Context::default();
+        // One frame, so the page holds the context its outcome will clear through.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            page.ui(ui, &cx(&snapshot), &spec, &state, &mut drafts);
+        });
+        output.textures_delta.clear();
+        let id_a = secret_id("S", Scope::Workspace, "k.secret", Some("/x/notes"));
+        let id_b = secret_id("S", Scope::Workspace, "k.secret", Some("/y/other"));
+        // Seed both workspaces' secret state, as if each had been typed into.
+        ctx.data_mut(|d| {
+            d.insert_temp(id_a, egui::text_edit::TextEditState::default());
+            d.insert_temp(id_b, egui::text_edit::TextEditState::default());
+        });
+        assert!(page.apply(&mut drafts, Some(a)).is_some());
+        // The selection moves to B before the outcome lands.
+        page.on_outcome(
+            &Ok(CommandOutput::Written(ConfigWriteResult::default())),
+            &mut drafts,
+        );
+        assert!(
+            ctx.data(|d| d.get_temp::<egui::text_edit::TextEditState>(id_a))
+                .is_none(),
+            "A's secret state is cleared"
+        );
+        assert!(
+            ctx.data(|d| d.get_temp::<egui::text_edit::TextEditState>(id_b))
+                .is_some(),
+            "B's secret state survives"
+        );
+        let _ = snapshot;
+        let _ = spec;
     }
 
     #[test]

@@ -777,7 +777,17 @@ mod tests {
             d.insert_temp(id_b, egui::text_edit::TextEditState::default());
         });
         assert!(page.apply(&mut drafts, Some(a)).is_some());
-        // The selection moves to B before the outcome lands.
+        // The selection moves to B, and a frame is drawn for it, before the outcome
+        // lands: the old code would clear B's state, not A's.
+        let mut other = snapshot.clone();
+        let Conn::Up(server) = &mut other.server else {
+            unreachable!()
+        };
+        server.current.as_mut().unwrap().root = "/y/other".into();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            page.ui(ui, &cx(&other), &spec, &state, &mut drafts);
+        });
+        output.textures_delta.clear();
         page.on_outcome(
             &Ok(CommandOutput::Written(ConfigWriteResult::default())),
             &mut drafts,
@@ -792,8 +802,6 @@ mod tests {
                 .is_some(),
             "B's secret state survives"
         );
-        let _ = snapshot;
-        let _ = spec;
     }
 
     #[test]

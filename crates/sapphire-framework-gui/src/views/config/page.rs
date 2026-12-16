@@ -359,8 +359,6 @@ impl ConfigPage {
             // (#337): when the selection has moved on, they go to the error line, not
             // to the new workspace's fields.
             (Some(Sent::Write(scope, ws_root)), Err(e)) => {
-                // The errors belong to the fields of the workspace they were sent
-                // under; when the selection has moved on, they go to the error line.
                 let same_ws = match (scope, ws_root.as_deref()) {
                     (Scope::Workspace, Some(root)) => self.drawn_ws.as_deref() == Some(root),
                     _ => true,
@@ -699,7 +697,6 @@ mod tests {
         page.tab = Scope::Workspace;
         assert!(page.apply(&mut drafts, Some(a)).is_some());
         // The selection moves to B before the outcome lands.
-        page.tab = Scope::Workspace;
         page.on_outcome(
             &Ok(CommandOutput::Written(ConfigWriteResult::default())),
             &mut drafts,
@@ -718,8 +715,7 @@ mod tests {
                 .is_empty(),
             "B's draft survives"
         );
-        let _ = snapshot;
-        let _ = spec;
+        let _ = (snapshot, spec);
     }
 
     #[test]

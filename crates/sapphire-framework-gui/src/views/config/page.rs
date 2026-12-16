@@ -83,16 +83,6 @@ impl ConfigPage {
         register(ui);
         let mut out = None;
         self.keys.clone_from(&spec.keys);
-        // The tag the Workspace tab's widget and secret ids carry: the served
-        // workspace's root as a string (#337), so their egui state does not bleed
-        // across a workspace switch.
-        let ws_tag = cx
-            .snapshot
-            .server
-            .up()
-            .and_then(|server| server.current.as_ref())
-            .map(|c| c.root.to_string_lossy().into_owned())
-            .filter(|_| self.tab == Scope::Workspace);
         self.secrets = state
             .schema
             .iter()
@@ -156,6 +146,14 @@ impl ConfigPage {
             return out;
         }
         let tab = self.tab;
+        // The tag the Workspace tab's widget and secret ids carry: the served
+        // workspace's root as a string (#337), so their egui state does not bleed
+        // across a workspace switch. Computed after the tab is resolved, so the frame
+        // a tab is clicked on already draws with the right tag.
+        let ws_tag = (tab == Scope::Workspace)
+            .then_some(ws_root)
+            .flatten()
+            .map(|root| root.to_string_lossy().into_owned());
 
         let defs: Vec<&SettingDef> = spec
             .keys
@@ -357,7 +355,22 @@ impl ConfigPage {
                 self.errors = Default::default();
                 self.changed.clear();
             }
-            (Some(Sent::Write(..)), Err(e)) => self.errors = route_errors(e, &self.keys),
+            // A failed write's errors belong to the workspace it was sent under
+            // (#337): when the selection has moved on, they go to the error line, not
+            // to the new workspace's fields.
+            (Some(Sent::Write(scope, ws_root)), Err(e)) => {
+                // The errors belong to the fields of the workspace they were sent
+                // under; when the selection has moved on, they go to the error line.
+                let same_ws = match (scope, ws_root.as_deref()) {
+                    (Scope::Workspace, Some(root)) => self.drawn_ws.as_deref() == Some(root),
+                    _ => true,
+                };
+                if same_ws {
+                    self.errors = route_errors(e, &self.keys);
+                } else {
+                    self.errors.1 = vec![e.message.clone()];
+                }
+            }
             (_, Err(e)) => self.errors.1 = vec![e.message.clone()],
             (_, Ok(_)) => {}
         }
@@ -707,6 +720,47 @@ mod tests {
         );
         let _ = snapshot;
         let _ = spec;
+    }
+
+    #[test]
+    fn a_failed_write_after_a_switch_goes_to_the_error_line() {
+        // #337: a write's field errors belong to the workspace it was sent under.
+        // When the selection has moved on, they show as an error line, not on the new
+        // workspace's fields.
+        let (state, snapshot) = (state(), snapshot(true));
+        let spec = spec(&state);
+        let a = std::path::Path::new("/x/notes");
+        let mut drafts = Drafts::default();
+        drafts
+            .get_mut("S", Scope::Workspace, Some(a))
+            .set("k.url", &Kind::Url, "https://y");
+        let mut page = ConfigPage::new("S");
+        page.tab = Scope::Workspace;
+        render([600.0, 1600.0], |ui| {
+            page.ui(ui, &cx(&snapshot), &spec, &state, &mut drafts);
+        });
+        assert!(page.apply(&mut drafts, Some(a)).is_some());
+        // The selection moves to B and a frame is drawn for it.
+        let mut other = snapshot.clone();
+        let Conn::Up(server) = &mut other.server else {
+            unreachable!()
+        };
+        server.current.as_mut().unwrap().root = "/y/other".into();
+        render([600.0, 1600.0], |ui| {
+            page.ui(ui, &cx(&other), &spec, &state, &mut drafts);
+        });
+        page.on_outcome(
+            &Err(CommandError {
+                message: "rejected".into(),
+                fields: vec![ConfigFieldError {
+                    key: "k.url".into(),
+                    message: "unreachable host".into(),
+                }],
+            }),
+            &mut drafts,
+        );
+        assert!(page.errors.0.is_empty(), "no field errors on B");
+        assert_eq!(page.errors.1, ["rejected"], "the message is an error line");
     }
 
     #[test]

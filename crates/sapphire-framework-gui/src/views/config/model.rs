@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use sapphire_bridge_api::settings::{Process, SERVER_NAMES};
 use sapphire_bridge_api::{ConfigEntry, Entry, EntryValue, Kind, Origin, Scope, SettingDef, Value};
@@ -274,10 +275,21 @@ impl Draft {
     }
 }
 
-/// Every draft, by page (section) and tab (scope). A draft outlives its page being hidden
-/// and its tab being disabled. Its `Debug` is [`Draft`]'s: no value.
+/// Where a draft lives: the tab it was typed into, and for the workspace tab, which
+/// workspace (#337). A workspace draft belongs to the workspace it was typed under, so
+/// switching workspaces shows the other one's draft instead of the one just left.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DraftKey {
+    /// The device or workgroup tab: one draft per page and scope, as before.
+    Tab(Scope),
+    /// The workspace tab of the workspace with this root.
+    Workspace(PathBuf),
+}
+
+/// Every draft, by page (section) and where it lives ([`DraftKey`]). A draft outlives its
+/// page being hidden and its tab being disabled. Its `Debug` is [`Draft`]'s: no value.
 #[derive(Default)]
-pub(crate) struct Drafts(pub HashMap<(String, Scope), Draft>);
+pub(crate) struct Drafts(pub HashMap<(String, DraftKey), Draft>);
 
 impl fmt::Debug for Drafts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -286,23 +298,52 @@ impl fmt::Debug for Drafts {
 }
 
 impl Drafts {
-    /// The draft of a tab, made empty when there is none.
-    pub(crate) fn get_mut(&mut self, section: &str, scope: Scope) -> &mut Draft {
-        self.0.entry((section.to_owned(), scope)).or_default()
+    /// The draft of a tab, made empty when there is none. `workspace` is the root of the
+    /// workspace the server serves, when it serves one; it keys the workspace tab's draft
+    /// (#337).
+    pub(crate) fn get_mut(
+        &mut self,
+        section: &str,
+        scope: Scope,
+        workspace: Option<&Path>,
+    ) -> &mut Draft {
+        self.0
+            .entry((section.to_owned(), draft_key(scope, workspace)))
+            .or_default()
     }
 
     /// The draft of a tab, when there is one.
-    pub(crate) fn get(&self, section: &str, scope: Scope) -> Option<&Draft> {
-        self.0.get(&(section.to_owned(), scope))
+    pub(crate) fn get(
+        &self,
+        section: &str,
+        scope: Scope,
+        workspace: Option<&Path>,
+    ) -> Option<&Draft> {
+        self.0
+            .get(&(section.to_owned(), draft_key(scope, workspace)))
     }
 
-    /// The pages with an unsaved draft.
-    pub(crate) fn dirty_sections(&self) -> BTreeSet<String> {
+    /// The pages with an unsaved draft in the workspace `workspace` (#337): the device and
+    /// workgroup drafts of every page, plus the workspace drafts of that one workspace.
+    pub(crate) fn dirty_sections(&self, workspace: Option<&Path>) -> BTreeSet<String> {
         self.0
             .iter()
             .filter(|(_, d)| !d.is_empty())
+            .filter(|((_, key), _)| match key {
+                DraftKey::Tab(_) => true,
+                DraftKey::Workspace(root) => Some(root.as_path()) == workspace,
+            })
             .map(|((section, _), _)| section.clone())
             .collect()
+    }
+}
+
+/// Where a draft of `scope` lives: the workspace tab's draft is keyed by the workspace's
+/// root (#337), the others by their scope alone.
+fn draft_key(scope: Scope, workspace: Option<&Path>) -> DraftKey {
+    match (scope, workspace) {
+        (Scope::Workspace, Some(root)) => DraftKey::Workspace(root.to_path_buf()),
+        _ => DraftKey::Tab(scope),
     }
 }
 
@@ -566,13 +607,13 @@ mod tests {
         ));
         assert_eq!(d.on_reload(&state, Scope::Device).len(), 2);
         let mut drafts = Drafts::default();
-        *drafts.get_mut("S", Scope::Device) = d;
+        *drafts.get_mut("S", Scope::Device, None) = d;
         assert_eq!(
-            drafts.dirty_sections().into_iter().collect::<Vec<_>>(),
+            drafts.dirty_sections(None).into_iter().collect::<Vec<_>>(),
             ["S"]
         );
-        drafts.get_mut("S", Scope::Device).revert();
-        assert!(drafts.dirty_sections().is_empty());
+        drafts.get_mut("S", Scope::Device, None).revert();
+        assert!(drafts.dirty_sections(None).is_empty());
     }
 
     #[test]
@@ -587,12 +628,12 @@ mod tests {
             )],
         );
         let mut drafts = Drafts::default();
-        let d = drafts.get_mut("S", Scope::Device);
+        let d = drafts.get_mut("S", Scope::Device, None);
         d.set("token", &Kind::Secret, "hunter2-secret");
         d.set("plain", &string(), "typed-text");
         d.set("n", &Kind::Int { min: 0, max: 1 }, "typed-int-99");
         d.observe(&state, Scope::Device);
-        let shown = format!("{drafts:?} {:?}", drafts.get("S", Scope::Device));
+        let shown = format!("{drafts:?} {:?}", drafts.get("S", Scope::Device, None));
         for value in [
             "hunter2-secret",
             "typed-text",
@@ -727,10 +768,73 @@ mod tests {
         assert!(!tab_enabled(Scope::Workspace, false));
         assert!(tab_enabled(Scope::Workspace, true));
         let mut drafts = Drafts::default();
-        drafts.get_mut("S", Scope::Workspace).unset("k");
+        drafts.get_mut("S", Scope::Workspace, None).unset("k");
         // The workspace goes away: the draft is still there, and the page still marked.
         assert!(!tab_enabled(Scope::Workspace, false));
-        assert_eq!(drafts.dirty_sections().len(), 1);
-        assert!(!drafts.get("S", Scope::Workspace).unwrap().is_empty());
+        assert_eq!(drafts.dirty_sections(None).len(), 1);
+        assert!(!drafts.get("S", Scope::Workspace, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_workspace_draft_follows_its_workspace() {
+        // #337: the workspace tab's draft is keyed by the workspace's root, so switching
+        // workspaces shows the other one's draft, and each workspace's Apply writes its
+        // own.
+        let mut drafts = Drafts::default();
+        let a = Path::new("/x/notes");
+        let b = Path::new("/y/other");
+        drafts.get_mut("S", Scope::Workspace, Some(a)).unset("k.a");
+        drafts.get_mut("S", Scope::Workspace, Some(b)).unset("k.b");
+        // Each workspace sees only its own draft.
+        assert_eq!(
+            drafts
+                .get("S", Scope::Workspace, Some(a))
+                .unwrap()
+                .edits
+                .keys()
+                .collect::<Vec<_>>(),
+            ["k.a"]
+        );
+        assert_eq!(
+            drafts
+                .get("S", Scope::Workspace, Some(b))
+                .unwrap()
+                .edits
+                .keys()
+                .collect::<Vec<_>>(),
+            ["k.b"]
+        );
+        // The list marks the page dirty in both workspaces.
+        assert_eq!(
+            drafts
+                .dirty_sections(Some(a))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["S"]
+        );
+        assert_eq!(
+            drafts
+                .dirty_sections(Some(b))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["S"]
+        );
+        // Without a workspace, the workspace draft is not shown and does not mark.
+        assert!(drafts.get("S", Scope::Workspace, None).is_none());
+        assert!(drafts.dirty_sections(None).is_empty());
+        // Reverting one workspace's draft leaves the other's alone.
+        drafts.get_mut("S", Scope::Workspace, Some(a)).revert();
+        assert!(
+            drafts
+                .get("S", Scope::Workspace, Some(a))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !drafts
+                .get("S", Scope::Workspace, Some(b))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

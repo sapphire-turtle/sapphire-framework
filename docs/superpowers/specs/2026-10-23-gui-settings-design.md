@@ -106,9 +106,11 @@ changes. The loaded `ConfigState` lives in `Settings`; each page holds only its 
 ### Drafts
 
 A draft per (page, scope): `key → Edit`, where `Edit` is `Set { text, parsed }` or `Unset`.
-A reload replaces the shown values of keys without a draft and marks drafted keys whose
-server value changed; a draft is never discarded by a reload. Switching pages or tabs keeps
-drafts. Revert drops the tab's draft.
+The workspace tab's draft is keyed by the served workspace's root, not by the scope alone
+(#337): switching workspaces shows the other workspace's draft (empty when it has none),
+and returning to a workspace brings its draft back. A reload replaces the shown values of
+keys without a draft and marks drafted keys whose server value changed; a draft is never
+discarded by a reload. Switching pages or tabs keeps drafts. Revert drops the tab's draft.
 
 ### Apply
 

@@ -185,8 +185,8 @@ pub fn unsplit_app_dir(app_dir: &Path) -> std::io::Result<PathBuf> {
 /// `<app>/desktop/<uuid>/keys.toml` must not be left behind in the cache
 /// tree when the server starts first and the unsplit pass removes the
 /// per-kind directories before a desktop ever initialises again (#276).
-/// Kinds are taken server-first, so where two kinds left a workspace the
-/// server's copy wins, mirroring [`unsplit_app_dir`].
+/// Kinds are taken in the same server-first order as [`unsplit_app_dir`];
+/// the destinations are per-kind, so two kinds' keys never collide.
 ///
 /// The cache tree passed in should be the one *before* [`unsplit_app_dir`]
 /// runs, so that `<app>/<kind>/<uuid>/keys.toml` is still there to move.
@@ -332,7 +332,7 @@ mod tests {
         let data = root.path().join("data");
         let uuid = "2f1c0000-0000-4000-8000-000000000000";
         // A desktop-era keys.toml and a server-era one, side by side.
-        for kind in ["server", "desktop"] {
+        for kind in ["server", "desktop", "cli"] {
             let cache_uuid = cache.join("sapphire-ledger").join(kind).join(uuid);
             std::fs::create_dir_all(&cache_uuid).unwrap();
             std::fs::write(cache_uuid.join("keys.toml"), format!("k-{kind}")).unwrap();
@@ -347,7 +347,7 @@ mod tests {
         )
         .unwrap();
 
-        for kind in ["server", "desktop"] {
+        for kind in ["server", "desktop", "cli"] {
             assert!(
                 data.join("sapphire-ledger")
                     .join(kind)

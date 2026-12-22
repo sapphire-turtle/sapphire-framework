@@ -1710,6 +1710,29 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn workspace_id_agrees_with_status_about_which_workspace_is_synced() {
+        let f = fixture().await;
+        // Not synced yet: neither answer may name a workspace.
+        assert_eq!(f.runtime.workspace_id(&f.root).await, None);
+        assert_eq!(f.runtime.status(&f.root).await.workspace_id, None);
+
+        let id = f.runtime.enable(&f.root).await.unwrap();
+        // Synced: the lookup names the same workspace status reports.
+        assert_eq!(f.runtime.workspace_id(&f.root).await, Some(id));
+        assert_eq!(f.runtime.status(&f.root).await.workspace_id, Some(id));
+
+        // A root that was never synced, and a path that does not exist.
+        assert_eq!(f.runtime.workspace_id(&std::env::temp_dir()).await, None);
+        assert_eq!(
+            f.runtime.workspace_id(&f.root.join("no-such-dir")).await,
+            None
+        );
+
+        f.runtime.disable(&f.root).await.unwrap();
+        assert_eq!(f.runtime.workspace_id(&f.root).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_ledger_without_this_device_is_not_joined_by_enabling() {
         let f = fixture().await;
         let id = f.runtime.enable(&f.root).await.unwrap();

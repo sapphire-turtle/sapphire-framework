@@ -57,7 +57,7 @@ fn report(
                 }
             };
         }
-        PackageState::Failed(reason) => {
+        PackageState::Failed { reason } => {
             let _ = writeln!(out, "could not look for an update: {reason}");
             return 1;
         }
@@ -139,7 +139,9 @@ mod tests {
         let updater = Updater::for_tests(PackageState::Idle);
         let status = corundum_framework_update::PackageStatus {
             current: None,
-            state: PackageState::Failed("no network".into()),
+            state: PackageState::Failed {
+                reason: "no network".into(),
+            },
         };
         let mut out = Vec::new();
         let code = report(
@@ -161,7 +163,9 @@ mod tests {
         assert!(!settled(&PackageState::Idle));
         assert!(!settled(&PackageState::Checking));
         assert!(settled(&PackageState::UpToDate));
-        assert!(settled(&PackageState::Failed(String::new())));
+        assert!(settled(&PackageState::Failed {
+            reason: String::new()
+        }));
     }
 
     // The new version starts once, quietly, so its package start restarts the services the

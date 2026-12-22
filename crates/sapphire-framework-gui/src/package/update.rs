@@ -17,8 +17,9 @@ pub(super) fn package_update(
     timeout: Duration,
 ) -> i32 {
     // What is downloaded already needs no look.
-    let status = if matches!(updater.status().state, PackageState::Ready { .. }) {
-        updater.status()
+    let status = updater.status();
+    let status = if matches!(status.state, PackageState::Ready { .. }) {
+        status
     } else {
         // Wait for *this* check's answer, not for any settled state: a `Failed` an
         // earlier check left already looks settled, so polling would report that older
@@ -145,11 +146,11 @@ mod tests {
         assert!(out.contains("no network"), "{out}");
     }
 
-    // The other half of #405: `package_update` waits for the check it asked for and
-    // reports *that* answer. A fixture updater answers with the state it was seeded with,
-    // so seeding `Failed` and `UpToDate` covers both directions of the race the old poll
-    // lost: an earlier `Failed` no longer hides this check's answer, and this check's
-    // answer is not mistaken for an earlier state.
+    // The other half of #405: `package_update` reports the answer the check gave, not
+    // some earlier state. A fixture updater answers with the state it was seeded with, so
+    // seeding `Failed` and `UpToDate` covers both answers a check can give. The race
+    // timing itself is corundum's own
+    // `wait_for_check_reports_this_checks_answer_not_an_earlier_failure`.
     #[test]
     fn the_checks_answer_is_what_gets_reported() {
         for (state, want, code) in [

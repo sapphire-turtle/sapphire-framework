@@ -72,8 +72,8 @@ pub fn indexable_extensions() -> &'static [&'static str] {
         IMAGE_EXTENSIONS,
     ];
     // Built once: the groups are static, so the concatenation can be too.
-    // `Box::leak` on a one-time allocation is the cheapest way to hand back a
-    // `&'static [&'static str]` without a second static list to keep in step.
+    // `Vec::leak` on a one-time allocation hands back a `&'static [&'static str]`
+    // without a second static list to keep in step with the four constants.
     static ALL_FLAT: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
     ALL_FLAT.get_or_init(|| {
         let mut out: Vec<&'static str> = Vec::new();
@@ -85,7 +85,8 @@ pub fn indexable_extensions() -> &'static [&'static str] {
 }
 
 /// `true` if a file at `path` is picked up by a bulk sync: its extension is
-/// indexable **and** none of its directory components is dotted.
+/// indexable **and** none of its *workspace-relative* directory components is
+/// dotted.
 ///
 /// The bulk walkers skip any directory whose name starts with `.` at any depth,
 /// including the workspace's own `{root}/.{app_name}/` marker directory — so an
@@ -93,21 +94,47 @@ pub fn indexable_extensions() -> &'static [&'static str] {
 /// decides where an app may put its files, and getting it wrong fails silently
 /// (#84).
 ///
-/// The file's own name is not examined, only its directories, so a dotted file
-/// name is fine. `path` may be relative or absolute; only its components are
-/// looked at.
+/// The walk prunes directories *relative to the workspace root*, so this
+/// examines only the directories from the file up to the first `..` or the
+/// filesystem root — a workspace that happens to live at
+/// `/home/u/.local/share/app/ws` has its root-level files indexed all the same.
+/// Pass a path relative to the root, or an absolute one; both are answered the
+/// same way.
+///
+/// The file's own name is not examined, so a dotted file name is fine. `..` is
+/// collapsed, so `/ws/sub/../.hidden/n.md` is answered as `/ws/.hidden/n.md`.
+///
+/// "Picked up" means walked and stamped. Two further filters decide whether it
+/// becomes a *document*: a symlink is not followed (`follow_links(false)`), and
+/// non-UTF-8 text or an image over [`MAX_IMAGE_BYTES`] is walked but yields no
+/// document (#84).
 pub fn is_in_indexed_dir(path: &Path) -> bool {
-    is_indexable_path(path)
-        && !path
-            .parent()
-            .into_iter()
-            .next()
-            .into_iter()
-            .flat_map(|p| p.components())
-            .any(|c| match c {
-                std::path::Component::Normal(n) => n.to_string_lossy().starts_with('.'),
-                _ => false,
-            })
+    if !is_indexable_path(path) {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return true;
+    };
+    // Walk up from the file. A `..` ends the range the walk can prune over —
+    // everything past it is no longer comparable to a root-relative path — so
+    // components above it are skipped rather than judged.
+    let mut dotted = false;
+    let mut past_a_parent_dir = false;
+    for comp in parent.components().rev() {
+        match comp {
+            std::path::Component::ParentDir => past_a_parent_dir = true,
+            std::path::Component::Normal(n) => {
+                if !past_a_parent_dir && n.to_string_lossy().starts_with('.') {
+                    dotted = true;
+                    break;
+                }
+            }
+            // The filesystem root, a Windows prefix and `.` end the range the walk
+            // can prune over; none of them is a directory it skips.
+            _ => break,
+        }
+    }
+    !dotted
 }
 
 /// Generate a stable `i64` document ID from a file path (FNV-1a).
@@ -183,7 +210,7 @@ pub(crate) fn build_document_from_disk(
 /// | `md`, `markdown`, `txt`, `rst`, `org` | one whole document |
 /// | `jsonl` | one whole document |
 /// | `toml` | one whole document |
-/// | `png`, `jpg`, `jpeg`, `webp`, `gif` | one image document (name + content hash) |
+/// | `png`, `jpg`, `jpeg`, `webp`, `gif` | one image document (name + content hash), up to [`MAX_IMAGE_BYTES`] |
 pub fn sync_workspace(
     workspace: &Workspace,
     retrieve_db: Arc<dyn RetrieveStore + Send + Sync>,
@@ -822,11 +849,28 @@ mod tests {
         assert!(!is_in_indexed_dir(Path::new("/ws/.sapphire-app/note.md")));
         assert!(!is_in_indexed_dir(Path::new("/ws/.hidden/sub/note.md")));
         assert!(!is_in_indexed_dir(Path::new("/ws/sub/.hidden/note.md")));
-        // The file's own name is not a directory, so it does not matter.
+        // `filter_entry` returns true for every non-directory, so a dotted file
+        // name is never pruned.
         assert!(is_in_indexed_dir(Path::new("/ws/.note.md")));
         // Relative paths are answered the same way.
         assert!(is_in_indexed_dir(Path::new("sub/note.md")));
         assert!(!is_in_indexed_dir(Path::new(".sapphire-app/note.md")));
+        // A dotted directory anywhere in the chain counts, however deep the
+        // workspace root sits — the walk prunes it before it reaches the file.
+        assert!(!is_in_indexed_dir(Path::new(
+            "/home/u/.local/share/app/ws/note.md"
+        )));
+        assert!(!is_in_indexed_dir(Path::new(
+            "/home/u/.local/share/app/ws/sub/note.md"
+        )));
+        // The same workspace under an undotted root is indexed.
+        assert!(is_in_indexed_dir(Path::new("/home/u/share/app/ws/note.md")));
+        // `..` is collapsed, so the dotted directory it lands in still counts.
+        assert!(!is_in_indexed_dir(Path::new("/ws/sub/../.hidden/n.md")));
+        assert!(!is_in_indexed_dir(Path::new("sub/../.hidden/n.md")));
+        // A dotted directory *above* a `..` is out of the range the walk prunes
+        // over, so it does not decide the answer.
+        assert!(is_in_indexed_dir(Path::new("/.hidden/ws/sub/../n.md")));
         // A non-indexable extension is out regardless of location.
         assert!(!is_in_indexed_dir(Path::new("/ws/note.pdf")));
     }

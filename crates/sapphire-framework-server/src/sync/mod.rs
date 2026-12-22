@@ -964,6 +964,20 @@ impl SyncRuntime {
         self.synced.lock().await.keys().cloned().collect()
     }
 
+    /// The workspace `root` belongs to, or `None` when it is not synced here.
+    ///
+    /// A lookup, not a [`SyncRuntime::status`]: that one also reads the
+    /// device ledger, locks the replica and asks the live-peer table, so
+    /// a caller that only needs to know *whether* and *which* workspace
+    /// should not pay for the rest. Used by the agent's placement check,
+    /// which runs on every tick and asks the ledger itself afterwards.
+    pub async fn workspace_id(&self, root: &Path) -> Option<GrainId> {
+        let Ok(key) = root.canonicalize() else {
+            return None;
+        };
+        self.synced.lock().await.get(&key).map(|e| e.workspace_id)
+    }
+
     /// The paths the replica of `root` has recorded, in order: empty for a root not
     /// synced. For diagnostics and tests that must tell "scanned" from "on disk".
     pub async fn recorded_paths(&self, root: &Path) -> Vec<String> {

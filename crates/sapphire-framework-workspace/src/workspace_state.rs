@@ -819,7 +819,21 @@ impl WorkspaceState {
 
     // ── bulk sync ─────────────────────────────────────────────────────────────
 
-    /// Scan the workspace and incrementally sync all files into the retrieve DB.
+    /// Re-index **every** file in the workspace into the retrieve DB, regardless of mtime.
+    ///
+    /// This is the full-rebuild path (#101), not an incremental one: every file is
+    /// read, upserted and re-embedded, so its cost scales with the size of the
+    /// workspace and not with what changed. Call it after a schema migration or a
+    /// manual cache wipe, or when the index is known to be stale in a way mtime
+    /// cannot see.
+    ///
+    /// For the periodic refresh use [`sync_retrieve`](Self::sync_retrieve), which
+    /// re-indexes only files whose recorded mtime or size has changed. The two
+    /// have the same signature and differ by one word in their names, so a wrong
+    /// pick compiles and passes tests — the only symptom is a full re-index on
+    /// every call.
+    ///
+    /// Returns `(upserted, removed)`.
     pub fn sync(&self) -> Result<(usize, usize)> {
         sync_workspace(&self.workspace, self.retrieve_db(), self.track_db())
     }
@@ -830,6 +844,9 @@ impl WorkspaceState {
     /// the last run.
     /// Does **not** perform any git sync.
     ///
+    /// This is the incremental counterpart of [`sync`](Self::sync), which
+    /// re-indexes every file regardless of mtime (#101).
+    ///
     /// Returns `(upserted, removed)`.
     pub fn sync_retrieve(&self) -> Result<(usize, usize)> {
         sync_workspace_incremental(&self.workspace, self.retrieve_db(), self.track_db())
@@ -837,7 +854,8 @@ impl WorkspaceState {
 
     /// Hook-aware full sync (counterpart of [`sync`](Self::sync)).
     ///
-    /// Re-indexes every file regardless of mtime and invokes `hook.on_changed`
+    /// Re-indexes every file regardless of mtime, as [`sync`](Self::sync) does,
+    /// and invokes `hook.on_changed`
     /// / `hook.on_removed` / `hook.after_sweep` so the caller can update its
     /// own per-file caches in lockstep with the workspace's retrieve DB.
     pub fn sync_with_hook<H: IndexHook>(

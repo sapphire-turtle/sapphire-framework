@@ -35,7 +35,17 @@ fn extension(path: &Path) -> String {
 
 /// `true` if `path` has an extension the indexer recognises (markdown family,
 /// JSONL, TOML, or an image).
-pub(crate) fn is_indexable_path(path: &Path) -> bool {
+///
+/// Public because an app has to be able to ask it: this predicate decides where
+/// an app may put its data. A file it returns `false` for is simply never
+/// indexed, and the failure is silent — the file never appears in search (#84).
+///
+/// Extensions are compared case-insensitively; `Photo.JPG` is indexed.
+///
+/// This says nothing about *where* the file sits. The bulk walkers also skip any
+/// directory whose name starts with `.` at any depth, which
+/// [`is_in_indexed_dir`] answers for.
+pub fn is_indexable_path(path: &Path) -> bool {
     let ext = extension(path);
     MARKDOWN_EXTENSIONS.contains(&ext.as_str())
         || JSONL_EXTENSIONS.contains(&ext.as_str())
@@ -44,8 +54,60 @@ pub(crate) fn is_indexable_path(path: &Path) -> bool {
 }
 
 /// `true` if `path` is indexed as an image.
-fn is_image_path(path: &Path) -> bool {
+pub fn is_image_path(path: &Path) -> bool {
     IMAGE_EXTENSIONS.contains(&extension(path).as_str())
+}
+
+/// The extensions [`is_indexable_path`] accepts, lower-case and without the
+/// leading dot.
+///
+/// For an app that wants to show or validate a file list rather than ask per
+/// path. The list lives in one place on purpose: an app that hard-codes it has
+/// to remember to update it whenever the indexer's own list changes.
+pub fn indexable_extensions() -> &'static [&'static str] {
+    const ALL: &[&[&str]] = &[
+        MARKDOWN_EXTENSIONS,
+        JSONL_EXTENSIONS,
+        TOML_EXTENSIONS,
+        IMAGE_EXTENSIONS,
+    ];
+    // Built once: the groups are static, so the concatenation can be too.
+    // `Box::leak` on a one-time allocation is the cheapest way to hand back a
+    // `&'static [&'static str]` without a second static list to keep in step.
+    static ALL_FLAT: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+    ALL_FLAT.get_or_init(|| {
+        let mut out: Vec<&'static str> = Vec::new();
+        for group in ALL {
+            out.extend_from_slice(group);
+        }
+        out.leak()
+    })
+}
+
+/// `true` if a file at `path` is picked up by a bulk sync: its extension is
+/// indexable **and** none of its directory components is dotted.
+///
+/// The bulk walkers skip any directory whose name starts with `.` at any depth,
+/// including the workspace's own `{root}/.{app_name}/` marker directory — so an
+/// app that keeps its data there has data the indexer never sees. That rule
+/// decides where an app may put its files, and getting it wrong fails silently
+/// (#84).
+///
+/// The file's own name is not examined, only its directories, so a dotted file
+/// name is fine. `path` may be relative or absolute; only its components are
+/// looked at.
+pub fn is_in_indexed_dir(path: &Path) -> bool {
+    is_indexable_path(path)
+        && !path
+            .parent()
+            .into_iter()
+            .next()
+            .into_iter()
+            .flat_map(|p| p.components())
+            .any(|c| match c {
+                std::path::Component::Normal(n) => n.to_string_lossy().starts_with('.'),
+                _ => false,
+            })
 }
 
 /// Generate a stable `i64` document ID from a file path (FNV-1a).
@@ -101,17 +163,27 @@ pub(crate) fn build_document_from_disk(
     }))
 }
 
-/// Recursively walk `workspace` and upsert all text files into `retrieve_db`.
+/// Recursively walk `workspace` and upsert every indexable file into
+/// `retrieve_db`, **re-indexing all of them regardless of mtime**.
+///
+/// This is the full-rebuild path; the incremental counterpart is
+/// [`sync_workspace_incremental`], which re-indexes only files whose recorded
+/// mtime or size changed. The two have the same signature, so a wrong pick
+/// compiles and passes tests — the only symptom is a full re-index on every
+/// call (#101).
 ///
 /// Returns `(upserted, removed)`.
 ///
 /// # Supported file types
+///
+/// Extensions are matched case-insensitively; see [`is_indexable_path`].
 ///
 /// | Extension | Indexed as |
 /// |-----------|------------|
 /// | `md`, `markdown`, `txt`, `rst`, `org` | one whole document |
 /// | `jsonl` | one whole document |
 /// | `toml` | one whole document |
+/// | `png`, `jpg`, `jpeg`, `webp`, `gif` | one image document (name + content hash) |
 pub fn sync_workspace(
     workspace: &Workspace,
     retrieve_db: Arc<dyn RetrieveStore + Send + Sync>,
@@ -686,6 +758,115 @@ mod tests {
         let mut hook = ErrorOnFirstChange;
         let err = sync_workspace_with_hook(&ws, db, &track, &mut hook).unwrap_err();
         assert!(matches!(err, SyncWithHookError::Hook(Boom)));
+    }
+
+    // ── #84: the consumer-facing indexability predicates ─────────────────────
+
+    #[test]
+    fn is_indexable_path_covers_every_documented_extension() {
+        for ext in [
+            "md", "markdown", "txt", "rst", "org", "jsonl", "toml", "png", "jpg", "jpeg", "webp",
+            "gif",
+        ] {
+            let p = Path::new("note").with_extension(ext);
+            assert!(is_indexable_path(&p), "{ext} must be indexable");
+        }
+        // Case-insensitive: an app must not have to lower-case before asking.
+        assert!(is_indexable_path(Path::new("Photo.JPG")));
+        assert!(is_indexable_path(Path::new("a.Md")));
+        // Not indexable.
+        for ext in ["pdf", "rs", "", "mdx", "csv"] {
+            let p = if ext.is_empty() {
+                Path::new("noext").to_path_buf()
+            } else {
+                Path::new("note").with_extension(ext)
+            };
+            assert!(!is_indexable_path(&p), "{ext} must not be indexable");
+        }
+    }
+
+    #[test]
+    fn indexable_extensions_matches_the_predicate() {
+        // The list and the predicate come from the same constants, so they must
+        // agree exactly — a drift here is the bug an app cannot see.
+        let list = indexable_extensions();
+        for ext in list {
+            let p = Path::new("note").with_extension(ext);
+            assert!(is_indexable_path(&p), "{ext} is listed but not indexable");
+        }
+        for ext in ["pdf", "rs", "mdx", "csv", "html"] {
+            let p = Path::new("note").with_extension(ext);
+            assert!(
+                !is_indexable_path(&p),
+                "{ext} is indexable but should not be"
+            );
+            assert!(!list.contains(&ext), "{ext} is indexable but not listed");
+        }
+        assert_eq!(list.len(), 12, "the list grew or shrank without a reason");
+    }
+
+    #[test]
+    fn is_image_path_separates_images_from_text() {
+        assert!(is_image_path(Path::new("a.png")));
+        assert!(is_image_path(Path::new("a.JPEG")));
+        assert!(!is_image_path(Path::new("a.md")));
+        assert!(!is_image_path(Path::new("a.txt")));
+    }
+
+    #[test]
+    fn is_in_indexed_dir_rejects_dotted_directories_at_any_depth() {
+        // The rule that decides where an app may put its data: the bulk walkers
+        // skip a dotted directory at any depth, the workspace marker included.
+        assert!(is_in_indexed_dir(Path::new("/ws/note.md")));
+        assert!(is_in_indexed_dir(Path::new("/ws/sub/deep/note.md")));
+        assert!(!is_in_indexed_dir(Path::new("/ws/.sapphire-app/note.md")));
+        assert!(!is_in_indexed_dir(Path::new("/ws/.hidden/sub/note.md")));
+        assert!(!is_in_indexed_dir(Path::new("/ws/sub/.hidden/note.md")));
+        // The file's own name is not a directory, so it does not matter.
+        assert!(is_in_indexed_dir(Path::new("/ws/.note.md")));
+        // Relative paths are answered the same way.
+        assert!(is_in_indexed_dir(Path::new("sub/note.md")));
+        assert!(!is_in_indexed_dir(Path::new(".sapphire-app/note.md")));
+        // A non-indexable extension is out regardless of location.
+        assert!(!is_in_indexed_dir(Path::new("/ws/note.pdf")));
+    }
+
+    #[test]
+    fn is_in_indexed_dir_agrees_with_what_the_bulk_walk_indexes() {
+        // The predicate must describe the walk, not an idea of it: every file
+        // `sync_workspace_incremental` reports is one the predicate accepts, and
+        // every file it skips is one it rejects.
+        let (tmp, ws, db, track) = make_workspace();
+        let layout = [
+            ("top.md", true),
+            ("top.pdf", false),
+            (".hidden/top.md", false),
+            (".sapphire-test/nested.md", false),
+            ("sub/ok.md", true),
+            ("sub/.deeper/ok.md", false),
+        ];
+        for (rel, _) in layout {
+            let p = tmp.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "x").unwrap();
+        }
+
+        let (upserted, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
+        let expected = layout.iter().filter(|(_, indexed)| *indexed).count();
+        assert_eq!(
+            upserted, expected,
+            "the walk indexed {} files, the predicate accepts {}",
+            upserted, expected
+        );
+
+        // And per path, the predicate is the walk's own answer.
+        for (rel, indexed) in layout {
+            assert_eq!(
+                is_in_indexed_dir(&tmp.path().join(rel)),
+                indexed,
+                "{rel} disagrees with the walk"
+            );
+        }
     }
 
     #[test]

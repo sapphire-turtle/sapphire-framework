@@ -71,22 +71,30 @@ pub fn indexable_extensions() -> &'static [&'static str] {
         TOML_EXTENSIONS,
         IMAGE_EXTENSIONS,
     ];
-    // Built once: the groups are static, so the concatenation can be too.
-    // `Vec::leak` on a one-time allocation hands back a `&'static [&'static str]`
-    // without a second static list to keep in step with the four constants.
-    static ALL_FLAT: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
-    ALL_FLAT.get_or_init(|| {
-        let mut out: Vec<&'static str> = Vec::new();
-        for group in ALL {
-            out.extend_from_slice(group);
+    // A const block, so the concatenation is compile-time and there is no second
+    // static list to keep in step with the four constants.
+    const FLAT: &[&str] = &{
+        let mut out: [&str; 12] = [""; 12];
+        let mut i = 0;
+        const GROUPS: usize = 4;
+        let mut g = 0;
+        while g < GROUPS {
+            let group = ALL[g];
+            let mut j = 0;
+            while j < group.len() {
+                out[i] = group[j];
+                i += 1;
+                j += 1;
+            }
+            g += 1;
         }
-        out.leak()
-    })
+        out
+    };
+    FLAT
 }
 
 /// `true` if a file at `path` is picked up by a bulk sync: its extension is
-/// indexable **and** none of its *workspace-relative* directory components is
-/// dotted.
+/// indexable **and** none of its **parent** directories is dotted.
 ///
 /// The bulk walkers skip any directory whose name starts with `.` at any depth,
 /// including the workspace's own `{root}/.{app_name}/` marker directory — so an
@@ -94,47 +102,33 @@ pub fn indexable_extensions() -> &'static [&'static str] {
 /// decides where an app may put its files, and getting it wrong fails silently
 /// (#84).
 ///
-/// The walk prunes directories *relative to the workspace root*, so this
-/// examines only the directories from the file up to the first `..` or the
-/// filesystem root — a workspace that happens to live at
-/// `/home/u/.local/share/app/ws` has its root-level files indexed all the same.
-/// Pass a path relative to the root, or an absolute one; both are answered the
-/// same way.
+/// The walk prunes from the file upwards, so every ancestor of the file counts,
+/// the workspace root's own name and its ancestors included: a workspace at
+/// `/home/u/.local/share/app/ws` has nothing indexed, and one at
+/// `/home/u/share/app/ws` has everything indexed. Pass a path relative to the
+/// root or an absolute one; both are answered the same way, because only the
+/// directory chain is examined.
 ///
-/// The file's own name is not examined, so a dotted file name is fine. `..` is
-/// collapsed, so `/ws/sub/../.hidden/n.md` is answered as `/ws/.hidden/n.md`.
+/// The file's own name is not examined — `filter_entry` returns `true` for every
+/// non-directory — so a dotted file name is fine.
 ///
 /// "Picked up" means walked and stamped. Two further filters decide whether it
 /// becomes a *document*: a symlink is not followed (`follow_links(false)`), and
 /// non-UTF-8 text or an image over [`MAX_IMAGE_BYTES`] is walked but yields no
 /// document (#84).
 pub fn is_in_indexed_dir(path: &Path) -> bool {
-    if !is_indexable_path(path) {
-        return false;
-    }
-    let Some(parent) = path.parent() else {
-        return true;
-    };
-    // Walk up from the file. A `..` ends the range the walk can prune over —
-    // everything past it is no longer comparable to a root-relative path — so
-    // components above it are skipped rather than judged.
-    let mut dotted = false;
-    let mut past_a_parent_dir = false;
-    for comp in parent.components().rev() {
-        match comp {
-            std::path::Component::ParentDir => past_a_parent_dir = true,
-            std::path::Component::Normal(n) => {
-                if !past_a_parent_dir && n.to_string_lossy().starts_with('.') {
-                    dotted = true;
-                    break;
-                }
-            }
-            // The filesystem root, a Windows prefix and `.` end the range the walk
-            // can prune over; none of them is a directory it skips.
-            _ => break,
-        }
-    }
-    !dotted
+    is_indexable_path(path)
+        && path
+            .parent()
+            .map(|parent| {
+                parent.components().all(|c| match c {
+                    std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
+                    // The filesystem root, a Windows prefix and `.` are not
+                    // directories the walk skips.
+                    _ => true,
+                })
+            })
+            .unwrap_or(true)
 }
 
 /// Generate a stable `i64` document ID from a file path (FNV-1a).
@@ -829,7 +823,19 @@ mod tests {
             );
             assert!(!list.contains(&ext), "{ext} is indexable but not listed");
         }
-        assert_eq!(list.len(), 12, "the list grew or shrank without a reason");
+        // Name the list, not just its length: a count says a change happened,
+        // this says which one.
+        let groups: [&[&str]; 4] = [
+            MARKDOWN_EXTENSIONS,
+            JSONL_EXTENSIONS,
+            TOML_EXTENSIONS,
+            IMAGE_EXTENSIONS,
+        ];
+        let mut expected: Vec<&str> = groups.into_iter().flat_map(|g| g.iter().copied()).collect();
+        expected.sort_unstable();
+        let mut got = list.to_vec();
+        got.sort_unstable();
+        assert_eq!(got, expected, "the list grew or shrank without a reason");
     }
 
     #[test]
@@ -865,12 +871,10 @@ mod tests {
         )));
         // The same workspace under an undotted root is indexed.
         assert!(is_in_indexed_dir(Path::new("/home/u/share/app/ws/note.md")));
-        // `..` is collapsed, so the dotted directory it lands in still counts.
+        // `..` is not collapsed — it is a component the walk does not prune on, so
+        // the dotted directory it names is still judged.
         assert!(!is_in_indexed_dir(Path::new("/ws/sub/../.hidden/n.md")));
         assert!(!is_in_indexed_dir(Path::new("sub/../.hidden/n.md")));
-        // A dotted directory *above* a `..` is out of the range the walk prunes
-        // over, so it does not decide the answer.
-        assert!(is_in_indexed_dir(Path::new("/.hidden/ws/sub/../n.md")));
         // A non-indexable extension is out regardless of location.
         assert!(!is_in_indexed_dir(Path::new("/ws/note.pdf")));
     }

@@ -319,7 +319,7 @@ impl WorkspaceState {
     ///
     /// Reads the file from disk and upserts it into the retrieve DB. The file
     /// is indexed whole, whatever its extension: when it changes, the whole
-    /// file is re-indexed and re-embedded. A file whose content is not UTF-8
+    /// file is re-indexed. A file whose content is not UTF-8
     /// (an image, audio, …) is not indexed, and any document it left from
     /// earlier text content is removed.
     pub fn on_file_updated(&self, path: &Path) -> Result<()> {
@@ -822,16 +822,17 @@ impl WorkspaceState {
     /// Re-index **every** file in the workspace into the retrieve DB, regardless of mtime.
     ///
     /// This is the full-rebuild path (#101), not an incremental one: every file is
-    /// read, upserted and re-embedded, so its cost scales with the size of the
+    /// read, upserted and stamped, so its cost scales with the size of the
     /// workspace and not with what changed. Call it after a schema migration or a
     /// manual cache wipe, or when the index is known to be stale in a way mtime
-    /// cannot see.
+    /// cannot see. It does not embed; [`sync_and_embed`](Self::sync_and_embed)
+    /// does that on top of a full sync.
     ///
-    /// For the periodic refresh use [`sync_retrieve`](Self::sync_retrieve), which
-    /// re-indexes only files whose recorded mtime or size has changed. The two
-    /// have the same signature and differ by one word in their names, so a wrong
-    /// pick compiles and passes tests — the only symptom is a full re-index on
-    /// every call.
+    /// For a refresh that skips unchanged files use
+    /// [`sync_retrieve`](Self::sync_retrieve), which re-indexes only files whose
+    /// recorded mtime or size has changed. The two have the same signature and
+    /// differ by one word in their names, so a wrong pick compiles and passes
+    /// tests — the only symptom is a full re-index on every call.
     ///
     /// Returns `(upserted, removed)`.
     pub fn sync(&self) -> Result<(usize, usize)> {

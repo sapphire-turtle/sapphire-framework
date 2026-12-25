@@ -8,8 +8,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-25
+
+This heading also covers 0.30.0, 0.30.1 and 0.31.0, which went out without one. `sapphire-framework-gui` 0.30.1 and 0.31.0 no longer compile from crates.io with a fresh dependency resolution: they use egui 0.37, and corundum-framework 0.13.3, which their requirement accepts, uses egui 0.38. Move to this release. The API crates' wire versions are `sapphire-framework-bridge-api` 5.0.0, `sapphire-framework-server-api` 10.0.0 and `sapphire-sync-api` 1.0.2.
+
 ### Breaking
 
+- egui and eframe 0.38 (were 0.37), with corundum-framework 0.13.3: `sapphire-framework-gui` re-exports both, and an app must use the same version (`sapphire_framework_gui::egui` is the safe way).
 - The bridge's embedded relay is gone (#316): the `embedded-relay` feature of `sapphire-framework-bridge` and `sapphire-bridge-headless`, `EmbeddedRelay`, `EmbeddedRelayConfig`, `TlsConfig` and `NetConfig::embedded_relay`. It was read but never started. A host that wants its own relay runs iroh's `iroh-relay`; a `[net.embedded_relay]` table left in `config.toml` is ignored.
 - `sapphire-framework-bridge`: `NetConfig::load` is `net::load`, and `IrohTransport::new_with_relays` is `iroh::bind_for_workgroup`. The other names the crate re-exports from its peer layer stay where they were.
 - The peer layer's ALPNs hang off a protocol prefix (`Protocols`, #442 step 2): `<prefix>/pair/1`, `<prefix>/hello/1`, `<prefix>/ws/2`, each on one shared connection, with no single-stream fallback. The bridge speaks the prefix `sapphire`, so its Hello moves from `sapphire/hello/2` to `sapphire/hello/1` and its pairing and data ALPNs stay; a bridge of 0.29 and one of this release do not greet each other. `PAIR_ALPN`, `HELLO_ALPN` and `peer::ALPN` are gone, `IrohTransport::new` takes the `Protocols`, `open_hello` and `Inbound::Hello` carry the workspace a Hello is about, and `Ticket::workgroup_id` and `JoinResponse::Admitted { workgroup_id, workgroup_name }` are `group_id` and `group_name`.
@@ -26,6 +31,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- `workspace sync status` prints the primary and secondary device, and `device list` marks them, while a server runs.
 - Settings › Devices lists the workspace's ledger with each device's connection, roles and priority, retires and restores devices, and shows an invite's ticket as a QR code too. Settings › Network is the `Network` section's page. Settings › Embedding says what the app server embeds with (`embed.info`), above the `Embedding` section's page. Settings › Workspace joins a workspace with a ticket.
 - `AppServer::embed_factory` and `embed_provider`, `EmbedProvider`, `EmbedFactory`, `EmbedConfig`; `embed.info` on the app server (`EMBED_INFO`).
 - `AppServer::p2p` (feature `p2p`, in the facade's `native` and `mobile`): sync over this app's own iroh endpoint, its key at `<data dir>/node.key`, bound when the server starts serving. `AppServer::sync_on(node)` syncs on a node a host builds, such as a test's loopback one.
@@ -34,6 +40,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `device import-workgroup [--workgroup ID] [--bridge-dir DIR]` (feature `p2p`), the one-time move off the bridge (#442): with the server stopped, it copies the bridge workgroup's device ledger (ids, names, priorities, retirements) into the current workspace's `.<app>/devices/`, keeps only this device's node id (now the app's) and drops the app's rows from the bridge's `routes.toml`. The other devices then re-pair with `workspace join <ticket> --as <name>`. It goes one release after the bridge.
 - The device ledger's home in the workspace, `.<app>/devices/` (`DEVICES_DIR`): file tools may not change it (`Error::ProtectedPath`, as for `.<app>/api_keys/`), and sync keeps no conflict copies there — the newest record wins, as under `.<app>/embedded/`.
 - `sapphire-framework-net`, the peer layer lifted out of the bridge (#442, step 1): the transport (`PeerTransport`, `IrohTransport` behind the `iroh` feature, the loopback behind `test-util`), pairing and invites, Hello, the primary-device election, availability tiers and the relay merge (`merge_relays`). `pairing::admit` takes the ledger and the group's id and name (`Group`) rather than a workgroup. No wire format changes.
+
+### Changed
+
+- A device of strictly higher ledger priority takes the primary role back when it returns. Availability and id still never preempt, and the secondary role stays where it is.
+
+### Fixed
+
+- Settings: a draft typed on the Workspace tab stays with its workspace, so Apply after a workspace switch no longer writes it into the other one (#337).
+- The move of `keys.toml` to the data directory covers the server's, the desktop's and the command line's files, whichever starts first (#276).
 
 ## [0.29.1] - 2026-11-20
 

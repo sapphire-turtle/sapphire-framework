@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.32.0](https://github.com/sapphire-turtle/sapphire-framework/compare/v0.31.0...v0.32.0) - 2026-12-25
+
+### Fixed
+
+- *(workspace)* review round 1 — doc wording and cli-kind coverage ([#479](https://github.com/sapphire-turtle/sapphire-framework/pull/479))
+- *(workspace)* the keys migration covers every kind, not just the caller's ([#276](https://github.com/sapphire-turtle/sapphire-framework/pull/276))
+
+### Other
+
+- Merge pull request #479 from sapphire-turtle/maintain/sapphire-framework-276-keys-migration-all-kinds
+- *(deps)* bump the cargo group across 1 directory with 13 updates
+
 ## [0.31.0](https://github.com/sapphire-turtle/sapphire-framework/compare/v0.30.1...v0.31.0) - 2026-12-09
 
 ### Added

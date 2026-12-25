@@ -103,16 +103,18 @@ corundum-framework-fs = "0.13.3"
 getrandom = "0.4"
 async-trait = "0.1"
 axum = "0.8"
-metrics = "0.24"
+# Held, not upgraded: metrics-exporter-prometheus 0.19 needs metrics 0.25, and the two must
+# share one registry or /metrics loses every gauge and every process_* metric. Move both together.
+metrics = "0.24.6"
 # Rendering only: the route is mounted on the server's own axum listener, so no hyper
 # server and no push gateway.
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false } # held with metrics above
 metrics-process = "2.4"
 base64 = "0.23"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 sha2 = "0.11"
 redb = "5"
-walkdir = "2"
+walkdir = "3"
 tower = "0.5"
 grain-id = { version = "0.17", features = ["serde"] }
 tempfile = "3"

@@ -149,8 +149,9 @@ impl AppContext {
     /// - the unsplit migration (`<app>/<kind>/…` moves back up to `<app>/…` —
     ///   see [`unsplit_app_dir`](crate::app_dirs::unsplit_app_dir)).
     ///
-    /// `kind` now only steers the secrets migration; it never appears in a
-    /// resolved path.
+    /// `kind` no longer steers anything: the secrets migration covers every
+    /// kind (#276), and it never appears in a resolved path. It stays in
+    /// the signature so existing callers compile unchanged.
     ///
     /// On Windows the directory first moves from Roaming to Local
     /// ([`sapphire_ipc::roaming`], #365). When that fails, this process must not touch its
@@ -170,7 +171,7 @@ impl AppContext {
     /// [`init`](Self::init), returning the error of the move from Roaming instead of
     /// exiting on it. On an error nothing is initialised, and the caller must not read or
     /// write the app's settings or data in this run.
-    pub fn try_init(&self, kind: AppKind) -> std::io::Result<()> {
+    pub fn try_init(&self, _kind: AppKind) -> std::io::Result<()> {
         let overridden = |category| {
             std::env::var_os(app_dir_env_var(self.app_name, category))
                 .is_some_and(|v| !v.is_empty())
@@ -203,16 +204,21 @@ impl AppContext {
         // the data tree's is recreated here only when the cache tree still has
         // one to migrate from (and the unsplit pass below removes it again
         // when nothing is moved into it).
-        if cache_app.join(kind.as_str()).is_dir() {
-            let data_kind = data_app.join(kind.as_str());
-            if let Err(err) = std::fs::create_dir_all(&data_kind) {
-                tracing::warn!(
-                    "could not prepare the data directory {}: {err}",
-                    data_kind.display()
-                );
+        // Every kind is prepared, not just the caller's: a desktop-era
+        // `<app>/desktop/<uuid>/keys.toml` must migrate even when the
+        // server initialises first (#276).
+        for kind in [AppKind::Server, AppKind::Desktop, AppKind::Cli] {
+            if cache_app.join(kind.as_str()).is_dir() {
+                let data_kind = data_app.join(kind.as_str());
+                if let Err(err) = std::fs::create_dir_all(&data_kind) {
+                    tracing::warn!(
+                        "could not prepare the data directory {}: {err}",
+                        data_kind.display()
+                    );
+                }
             }
         }
-        if let Err(err) = migrate_keys_to_data(&cache_app, &data_app, kind) {
+        if let Err(err) = migrate_keys_to_data(&cache_app, &data_app) {
             tracing::warn!("keys.toml cache-to-data migration failed: {err}");
         }
 

@@ -48,7 +48,8 @@ let ctx = AppContext::new("my-app");
 let ws = Workspace::from_root(ctx, Path::new("/path/to/workspace"))?;
 let state = WorkspaceState::open(ws)?;
 
-// Incrementally sync all Markdown / JSON / JSONL files into the retrieve DB.
+// Re-index every file in the workspace, regardless of mtime. For the
+// incremental refresh that skips unchanged files, use `state.sync_retrieve()`.
 let (upserted, removed) = state.sync()?;
 println!("{upserted} upserted, {removed} removed");
 ```

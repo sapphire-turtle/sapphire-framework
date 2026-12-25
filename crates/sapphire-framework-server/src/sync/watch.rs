@@ -345,16 +345,23 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_root_added_later_is_watched() {
-        let tmp = tempfile::tempdir().unwrap();
-        let first = tmp.path().join("first");
-        let second = tmp.path().join("second");
+        // Separate temp dirs: on macOS FSEvents can report an event for one sibling
+        // directory while another is still the only known root, and the event is then
+        // attributed to that root (#474's CI, twice).
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let first = first_dir.path().join("ws");
+        let second = second_dir.path().join("ws");
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
 
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let watcher = Watcher::start(vec![first], tx).unwrap();
-        watcher.watch(&second).unwrap();
+        // Anything the setup itself raised has been reported and drained.
+        tokio::time::sleep(DEBOUNCE * 2).await;
+        while rx.try_recv().is_ok() {}
 
+        watcher.watch(&second).unwrap();
         std::fs::write(second.join("a.md"), "x").unwrap();
         assert_eq!(recv(&mut rx).await.as_deref(), Some(second.as_path()));
     }

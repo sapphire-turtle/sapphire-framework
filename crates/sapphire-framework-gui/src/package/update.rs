@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use corundum_framework_package::{After, Updater};
-use corundum_framework_update::PackageState;
+use corundum_framework_update::{PackageState, PackageStatus};
 
 /// `update` through `updater`, for the app `name` whose command is `command`: look (and
 /// download what is found), wait up to `timeout`, then report on `out`; without
@@ -17,16 +17,14 @@ pub(super) fn package_update(
     timeout: Duration,
 ) -> i32 {
     // What is downloaded already needs no look.
-    if !matches!(updater.status().state, PackageState::Ready { .. }) {
-        updater.check_now();
-    }
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        let status = updater.status();
-        if settled(&status.state) || std::time::Instant::now() >= deadline {
-            break status;
-        }
-        std::thread::sleep(Duration::from_millis(200));
+    let status = updater.status();
+    let status = if matches!(status.state, PackageState::Ready { .. }) {
+        status
+    } else {
+        // Wait for *this* check's answer, not for any settled state: a `Failed` an
+        // earlier check left already looks settled, so polling would report that older
+        // failure instead of the answer just produced (#405).
+        updater.wait_for_check(timeout)
     };
     report(name, command, updater, status, check_only, out)
 }
@@ -36,7 +34,7 @@ fn report(
     name: &str,
     command: &str,
     updater: &Updater,
-    status: corundum_framework_update::PackageStatus,
+    status: PackageStatus,
     check_only: bool,
     out: &mut dyn std::io::Write,
 ) -> i32 {
@@ -70,15 +68,6 @@ fn report(
         return 1;
     }
     0
-}
-
-/// Whether the updater has answered the check: a fresh updater is `Idle` until its thread
-/// takes the request.
-fn settled(state: &PackageState) -> bool {
-    !matches!(
-        state,
-        PackageState::Idle | PackageState::Checking | PackageState::Downloading { .. }
-    )
 }
 
 /// After `update` applies: the new version starts once with `--version`, so its package
@@ -157,15 +146,37 @@ mod tests {
         assert!(out.contains("no network"), "{out}");
     }
 
-    // A fresh updater is Idle until its thread takes the check.
+    // The other half of #405: `package_update` reports the answer the check gave, not
+    // some earlier state. A fixture updater answers with the state it was seeded with, so
+    // seeding `Failed` and `UpToDate` covers both answers a check can give. The race
+    // timing itself is corundum's own
+    // `wait_for_check_reports_this_checks_answer_not_an_earlier_failure`.
     #[test]
-    fn idle_is_not_an_answer() {
-        assert!(!settled(&PackageState::Idle));
-        assert!(!settled(&PackageState::Checking));
-        assert!(settled(&PackageState::UpToDate));
-        assert!(settled(&PackageState::Failed {
-            reason: String::new()
-        }));
+    fn the_checks_answer_is_what_gets_reported() {
+        for (state, want, code) in [
+            (
+                PackageState::Failed {
+                    reason: "no network".into(),
+                },
+                "no network",
+                1,
+            ),
+            (PackageState::UpToDate, "newest", 0),
+        ] {
+            let updater = Updater::for_tests(state);
+            let mut out = Vec::new();
+            let got = package_update(
+                "Sapphire Example",
+                "sapphire-example",
+                &updater,
+                true,
+                &mut out,
+                Duration::from_secs(5),
+            );
+            let out = String::from_utf8(out).unwrap();
+            assert_eq!(got, code, "{out}");
+            assert!(out.contains(want), "{out}");
+        }
     }
 
     // The new version starts once, quietly, so its package start restarts the services the

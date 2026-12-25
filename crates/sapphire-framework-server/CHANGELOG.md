@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.32.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-server-v0.31.0...sapphire-framework-server-v0.32.0) - 2026-12-25
+
+### Added
+
+- *(cli)* show the primary and secondary device
+- *(sync)* a device of higher priority takes the primary role back
+
+### Other
+
+- *(sync)* give a root added after the start its own temp dir
+- Merge pull request #463 from sapphire-turtle/release-plz/2026-12-06T04-26-57Z
+
 ## [0.31.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-server-v0.30.1...sapphire-framework-server-v0.31.0) - 2026-12-09
 
 ### Added

@@ -48,8 +48,8 @@ let ctx = AppContext::new("my-app");
 let ws = Workspace::from_root(ctx, Path::new("/path/to/workspace"))?;
 let state = WorkspaceState::open(ws)?;
 
-// Incrementally sync all Markdown / JSON / JSONL files into the retrieve DB.
-let (upserted, removed) = state.sync()?;
+// Sync all Markdown / JSON / JSONL files into the retrieve DB (full re-index).
+let (upserted, removed) = state.sync_full()?;
 println!("{upserted} upserted, {removed} removed");
 ```
 

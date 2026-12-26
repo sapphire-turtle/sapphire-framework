@@ -9,7 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Breaking
-- `WorkspaceState::sync` is `sync_full` (#478). The full re-index method is renamed so it is not confusable with `sync_retrieve` (the mtime/size incremental refresh). Callers must update; no deprecated shim is provided.
+- `WorkspaceState::sync` is `sync_full` (#478). The full re-index method is renamed so it is not confusable with `sync_retrieve` (the mtime/size incremental refresh). Callers must update; a deprecated shim forwarding to `sync_full` is provided and will be removed in a future release.
 
 - egui and eframe 0.38 (were 0.37): `sapphire-framework-gui` re-exports both, and they moved with corundum-framework 0.13.3, which raised its own egui to 0.38. Apps must use 0.38 as well — taking the re-exports (`sapphire_framework_gui::egui`) is the safe way. Two egui majors in one graph fail to compile, in the 0.37 half (#117). No default visuals changed between the two; the scroll bar's hover fade is now egui's own animation.
 - The bridge's embedded relay is gone (#316): the `embedded-relay` feature of `sapphire-framework-bridge` and `sapphire-bridge-headless`, `EmbeddedRelay`, `EmbeddedRelayConfig`, `TlsConfig` and `NetConfig::embedded_relay`. It was read but never started. A host that wants its own relay runs iroh's `iroh-relay`; a `[net.embedded_relay]` table left in `config.toml` is ignored.

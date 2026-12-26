@@ -44,7 +44,7 @@ let ctx = AppContext::new("my-app");
 let ws = Workspace::from_root(ctx, Path::new("/path/to/workspace"))?;
 let state = WorkspaceState::open(ws)?;
 
-// すべてのMarkdown / JSON / JSONLファイルをretrieve DBへ増分的に同期。
+// すべてのMarkdown / JSON / JSONLファイルをretrieve DBへ同期（フル再インデックス）。
 let (upserted, removed) = state.sync_full()?;
 println!("{upserted} upserted, {removed} removed");
 ```

@@ -9,6 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Breaking
+- `WorkspaceState::sync` is `sync_full` (#478). The full re-index method is renamed so it is not confusable with `sync_retrieve` (the mtime/size incremental refresh). Callers must update; no deprecated shim is provided.
 
 - egui and eframe 0.38 (were 0.37): `sapphire-framework-gui` re-exports both, and they moved with corundum-framework 0.13.3, which raised its own egui to 0.38. Apps must use 0.38 as well — taking the re-exports (`sapphire_framework_gui::egui`) is the safe way. Two egui majors in one graph fail to compile, in the 0.37 half (#117). No default visuals changed between the two; the scroll bar's hover fade is now egui's own animation.
 - The bridge's embedded relay is gone (#316): the `embedded-relay` feature of `sapphire-framework-bridge` and `sapphire-bridge-headless`, `EmbeddedRelay`, `EmbeddedRelayConfig`, `TlsConfig` and `NetConfig::embedded_relay`. It was read but never started. A host that wants its own relay runs iroh's `iroh-relay`; a `[net.embedded_relay]` table left in `config.toml` is ignored.
@@ -49,6 +50,7 @@ The API crates' wire versions are unchanged (`sapphire-framework-bridge-api` 4.0
 `sapphire-framework-server-api` moves to 7.0.0 (the IPC handshake's API version 7); `sapphire-framework-bridge-api` 4.0.0 and `sapphire-sync-api` 1.0.2 are unchanged. Apps move to jiff with this release: the framework's timestamps are `jiff::Timestamp`, and corundum-framework is 0.13.0.
 
 ### Breaking
+- `WorkspaceState::sync` is `sync_full` (#478). The full re-index method is renamed so it is not confusable with `sync_retrieve` (the mtime/size incremental refresh). Callers must update; no deprecated shim is provided.
 
 - `sapphire-framework-server-api`: a new `BackendEvent` variant, `SyncDelivered`, and new `SyncStatusResult` fields, `pending_delivery` and `acknowledging_peers` (see below). An app that matches `BackendEvent` exhaustively or writes a `SyncStatusResult` literal adds them. Its major (the IPC handshake's API version) moves to 7 with the release.
 - Timestamps are jiff's, not chrono's, which is unmaintained (RUSTSEC-2026-0543). `sapphire-framework-registry`'s `Device` and `ExternalDevice` (`created_at`, `rotated_at`, `retired_at`) and `sapphire-framework-bridge`'s `Ticket`, `Invite` (`expires_at`, `used_at`), `StatusFile` (`started_at`) and `PeerStatus` (`last_seen`) hold a `jiff::Timestamp` where they held a `chrono::DateTime<Utc>`. Files and tickets written before read as they did, and an older device reads the new ones: both write RFC 3339 in UTC.
@@ -64,6 +66,7 @@ The API crates' wire versions are unchanged (`sapphire-framework-bridge-api` 4.0
 The API crates' wire versions are unchanged (`sapphire-framework-bridge-api` 4.0.0, `sapphire-framework-server-api` 6.0.1, `sapphire-sync-api` 1.0.2). **Sign the apps' releases before moving them to this one:** `update` refuses a release file without a `<file>.sig` from sapphire-turtle's key (sapphire-turtle/.github `release-binary.yml` with `sign: true`, v1.3.0).
 
 ### Breaking
+- `WorkspaceState::sync` is `sync_full` (#478). The full re-index method is renamed so it is not confusable with `sync_retrieve` (the mtime/size incremental refresh). Callers must update; no deprecated shim is provided.
 
 - corundum-framework 0.11.0, whose `LauncherSpec` (re-exported as `sapphire_framework_gui::package::LauncherSpec`) has a new field, `macos_icon_svg`: the macOS app bundle's icon, `None` to keep `icon_svg`. An app that writes a `LauncherSpec` adds it.
 - `update` installs only a release file signed with sapphire-turtle's minisign key, and corundum-framework-update is the updater (#402). `sapphire-framework-update` is now corundum-framework-update, re-exported, with the key (`UPDATE_PUBKEY`, also `gui::package::UPDATE_PUBKEY`). Before it replaces the binary, `update` downloads `<file>.sig` from the same release and checks that the signature is the key's and is for that file name; a release without one, or with a signature that does not match, is not installed. It also checks the download against the SHA-256 GitHub reports for the file.
@@ -320,6 +323,7 @@ This section also holds the changes released in 0.20.0 and 0.21.0, which went ou
 - `sapphire-framework-bridge-api` is versioned on its own (2.0.0; its major is the control-plane `API_VERSION`), no longer `version.workspace`.
 
 ### Breaking
+- `WorkspaceState::sync` is `sync_full` (#478). The full re-index method is renamed so it is not confusable with `sync_retrieve` (the mtime/size incremental refresh). Callers must update; no deprecated shim is provided.
 
 - Backend `API_VERSION` 3 (search results carry a `snippet` instead of chunks) and bridge-api 2.0.0 (`API_VERSION` 2): replace and restart every CLI, server and bridge on a host together; a CLI and a server must be the same build.
 - Backend `API_VERSION` 4 (#215): no `ws` parameter; `workspace.select` and `workspace.current` replace `workspace.list` and `workspace.forget`. `WorkspaceHost` holds one workspace (`DEFAULT_MAX_OPEN`, `DEFAULT_IDLE` and `AppServer::limits` are gone); `HostRegistry` is gone; `sync_router` and `workspace_router` take a `Current`. Upgrade note: a server comes up with no workspace until one is selected — run `<app> workspace select <dir>` (or `init`) once, or pick it in the GUI.

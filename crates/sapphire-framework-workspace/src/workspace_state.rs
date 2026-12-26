@@ -819,9 +819,15 @@ impl WorkspaceState {
 
     // ── bulk sync ─────────────────────────────────────────────────────────────
 
-    /// Scan the workspace and incrementally sync all files into the retrieve DB.
+    /// Scan the workspace and sync all files into the retrieve DB (full re-index).
     pub fn sync_full(&self) -> Result<(usize, usize)> {
         sync_workspace(&self.workspace, self.retrieve_db(), self.track_db())
+    }
+
+    /// Deprecated: use [`sync_full`](Self::sync_full) instead.
+    #[deprecated(note = "renamed to `sync_full` to distinguish it from `sync_retrieve`")]
+    pub fn sync(&self) -> Result<(usize, usize)> {
+        self.sync_full()
     }
 
     /// Run a mtime/size-based incremental retrieve cache refresh.

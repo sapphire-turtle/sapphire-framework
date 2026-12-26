@@ -820,7 +820,7 @@ impl WorkspaceState {
     // ── bulk sync ─────────────────────────────────────────────────────────────
 
     /// Scan the workspace and incrementally sync all files into the retrieve DB.
-    pub fn sync(&self) -> Result<(usize, usize)> {
+    pub fn sync_full(&self) -> Result<(usize, usize)> {
         sync_workspace(&self.workspace, self.retrieve_db(), self.track_db())
     }
 
@@ -835,7 +835,7 @@ impl WorkspaceState {
         sync_workspace_incremental(&self.workspace, self.retrieve_db(), self.track_db())
     }
 
-    /// Hook-aware full sync (counterpart of [`sync`](Self::sync)).
+    /// Hook-aware full sync (counterpart of [`sync_full`](Self::sync_full)).
     ///
     /// Re-indexes every file regardless of mtime and invokes `hook.on_changed`
     /// / `hook.on_removed` / `hook.after_sweep` so the caller can update its
@@ -1316,7 +1316,7 @@ mod tests {
             let (tmp, state) = make_state();
             fs::write(tmp.path().join("a.md"), "alpha").unwrap();
             fs::write(tmp.path().join("b.md"), "bravo").unwrap();
-            state.sync().unwrap();
+            state.sync_full().unwrap();
             assert_eq!(state.retrieve_db().document_count().unwrap(), 2);
             let store_dir = state.workspace.retrieve_db_path().with_extension("redb");
             drop(state);
@@ -1336,7 +1336,7 @@ mod tests {
         fn reopening_a_populated_store_keeps_the_track_store() {
             let (tmp, state) = make_state();
             fs::write(tmp.path().join("a.md"), "alpha").unwrap();
-            state.sync().unwrap();
+            state.sync_full().unwrap();
             drop(state);
 
             let state = reopen(&tmp);
@@ -1366,7 +1366,7 @@ mod tests {
             fs::write(tmp.path().join("banana.md"), "banana bread recipe").unwrap();
             let ws = Workspace::from_root(ctx(), tmp.path()).unwrap();
             let state = WorkspaceState::open(ws).unwrap();
-            state.sync().unwrap();
+            state.sync_full().unwrap();
             (tmp, state)
         }
 
@@ -1455,7 +1455,7 @@ mod tests {
             }
             let (tmp, state) = make_state();
             fs::write(tmp.path().join("cat.png"), b"\x89PNG fake").unwrap();
-            state.sync().unwrap();
+            state.sync_full().unwrap();
             state
                 .set_embedder_for_test(Box::new(ImageEmbedder), "fake-3d", 3)
                 .unwrap();
@@ -1579,7 +1579,7 @@ mod tests {
             let profiles: Vec<_> = fs::read_dir(&embedded).unwrap().collect();
             assert_eq!(profiles.len(), 1, "one profile directory");
             // The vector files are not documents.
-            a.sync().unwrap();
+            a.sync_full().unwrap();
             assert_eq!(a.db_info().unwrap().document_count, 2);
 
             // B holds the same files, and sync has brought A's vectors over.

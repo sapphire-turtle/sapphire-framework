@@ -132,7 +132,7 @@ impl WorkspaceBackend for LocalBackend {
 
     async fn sync(&self) -> Result<SyncSummary> {
         let state = Arc::clone(&self.state);
-        let (upserted, removed) = tokio::task::spawn_blocking(move || state.sync()).await??;
+        let (upserted, removed) = tokio::task::spawn_blocking(move || state.sync_full()).await??;
         self.emit(BackendEvent::Synced { upserted, removed });
         Ok(SyncSummary { upserted, removed })
     }

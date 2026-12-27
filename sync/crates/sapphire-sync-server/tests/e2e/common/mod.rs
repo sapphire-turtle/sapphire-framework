@@ -231,7 +231,7 @@ pub async fn wait_until_listening(endpoint: &Endpoint, what: &str) {
     }
 }
 
-/// The default deadline for a propagation wait, in seconds.
+/// The default deadline for a [`poll_until`] wait, in seconds.
 pub const POLL_TIMEOUT_SECS: u64 = 10;
 
 /// Poll `condition` until it holds or the deadline passes.
@@ -258,7 +258,24 @@ where
 /// The deadline is per-wait on purpose: one global constant tuned for the fastest
 /// condition in the suite is too short for the slowest one, and raising it for all of
 /// them would only make genuine regressions take longer to report.
-pub async fn poll_until_with<F, T>(mut condition: F, what: &str, timeout: Duration) -> T
+pub async fn poll_until_with<F, T>(condition: F, what: &str, timeout: Duration) -> T
+where
+    F: FnMut() -> Option<T>,
+{
+    poll_until_with_extra(condition, what, timeout, String::new()).await
+}
+
+/// [`poll_until_with`] with extra text appended to a missed deadline's message.
+///
+/// The polling loop lives here and nowhere else — every other wait in this harness is
+/// this function with a different deadline or a different piece of trailing text, so
+/// the interval and the message shape cannot drift between them.
+pub async fn poll_until_with_extra<F, T>(
+    mut condition: F,
+    what: &str,
+    timeout: Duration,
+    extra: String,
+) -> T
 where
     F: FnMut() -> Option<T>,
 {
@@ -271,9 +288,14 @@ where
         polls += 1;
         if Instant::now() >= deadline {
             panic!(
-                "never converged: {what} (gave up after {} polls over {:.1}s)",
+                "never converged: {what} (gave up after {} polls over {:.1}s){}",
                 polls,
-                timeout.as_secs_f64()
+                timeout.as_secs_f64(),
+                if extra.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{extra}")
+                }
             );
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -453,15 +475,21 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Same loop as the sync condition, adapted only for the awaited call: the deadline,
+    // the poll interval and the message come from one place.
+    let deadline = Instant::now() + Duration::from_secs(POLL_TIMEOUT_SECS);
+    let mut polls: u64 = 0;
     loop {
         if let Some(value) = condition().await {
             return value;
         }
-        assert!(
-            Instant::now() < deadline,
-            "never converged: {what} (polling gave up after 10s)"
-        );
+        polls += 1;
+        if Instant::now() >= deadline {
+            panic!(
+                "never converged: {what} (gave up after {} polls over {:.1}s)",
+                polls, POLL_TIMEOUT_SECS as f64
+            );
+        }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
@@ -469,6 +497,15 @@ where
 /// The text of `host`'s `<rel>` file, or `None` while it does not exist yet.
 pub fn read_text(host: &Host, rel: &str) -> Option<String> {
     std::fs::read_to_string(host.ws.join(rel)).ok()
+}
+
+/// One `sync.peers` call, so [`peer_report`] can bound it. An error is reported, not
+/// propagated: a diagnostic that fails must not become the failure.
+async fn peer_call(host: &Host) -> std::result::Result<proto::PeersResult, String> {
+    host.client
+        .call(proto::SYNC_PEERS, serde_json::json!({}))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// What each host's node says about its peers, as one line per host.
@@ -480,17 +517,25 @@ pub fn read_text(host: &Host, rel: &str) -> Option<String> {
 pub async fn peer_report(hosts: &[&Host]) -> String {
     let mut out = String::new();
     for host in hosts {
-        let peers: proto::PeersResult = match host
-            .client
-            .call(proto::SYNC_PEERS, serde_json::json!({}))
-            .await
-        {
-            Ok(peers) => peers,
-            Err(e) => {
-                out.push_str(&format!("  {}: sync.peers failed: {e}\n", host.node_id()));
-                continue;
-            }
-        };
+        // Bounded, like every other wait here: a diagnostic must not be the thing that
+        // hangs. `Client::call` has no deadline of its own, so a stuck server handler —
+        // itself a plausible state after a propagation flake — would otherwise turn a
+        // clean 30s failure into an unbounded one.
+        let peers: proto::PeersResult =
+            match tokio::time::timeout(Duration::from_secs(5), peer_call(host)).await {
+                Err(_) => {
+                    out.push_str(&format!(
+                        "  {}: sync.peers timed out after 5s\n",
+                        host.node_id()
+                    ));
+                    continue;
+                }
+                Ok(Ok(peers)) => peers,
+                Ok(Err(e)) => {
+                    out.push_str(&format!("  {}: sync.peers failed: {e}\n", host.node_id()));
+                    continue;
+                }
+            };
         let others: Vec<String> = peers
             .peers
             .iter()
@@ -529,7 +574,7 @@ pub async fn peer_report(hosts: &[&Host]) -> String {
 /// Use this for waits where the interesting question on failure is *why* the propagation
 /// stopped, not merely that it did.
 pub async fn poll_until_with_peers<F, T>(
-    mut condition: F,
+    condition: F,
     what: &str,
     timeout: Duration,
     hosts: &[&Host],
@@ -537,21 +582,10 @@ pub async fn poll_until_with_peers<F, T>(
 where
     F: FnMut() -> Option<T>,
 {
-    let deadline = Instant::now() + timeout;
-    let mut polls: u64 = 0;
-    loop {
-        if let Some(value) = condition() {
-            return value;
-        }
-        polls += 1;
-        if Instant::now() >= deadline {
-            panic!(
-                "never converged: {what} (gave up after {} polls over {:.1}s)\n{}",
-                polls,
-                timeout.as_secs_f64(),
-                peer_report(hosts).await
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    // The report is taken before the wait starts, not from inside the panic: the hosts'
+    // IPC clients are still live at this point, and a diagnostic built later would be
+    // built against whatever state the failure left behind rather than the state the
+    // wait began in.
+    let report = peer_report(hosts).await;
+    poll_until_with_extra(condition, what, timeout, report).await
 }

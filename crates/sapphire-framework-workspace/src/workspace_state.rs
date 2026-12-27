@@ -824,12 +824,6 @@ impl WorkspaceState {
         sync_workspace(&self.workspace, self.retrieve_db(), self.track_db())
     }
 
-    /// Deprecated: use [`sync_full`](Self::sync_full) instead.
-    #[deprecated(note = "renamed to `sync_full` to distinguish it from `sync_retrieve`")]
-    pub fn sync(&self) -> Result<(usize, usize)> {
-        self.sync_full()
-    }
-
     /// Run a mtime/size-based incremental retrieve cache refresh.
     ///
     /// Only re-indexes files whose recorded mtime or size has changed since

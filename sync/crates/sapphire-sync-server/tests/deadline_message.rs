@@ -17,9 +17,7 @@ use std::time::Duration;
 /// The message of the panic `future` raises, as one string.
 ///
 /// The wait runs on its own task, so its panic surfaces as that task's `JoinError` and
-/// cannot be confused with the test's own assertion failures. `AssertUnwindSafe` because
-/// the waits capture hosts holding a `SyncRuntime` — nothing in them is state a panic
-/// leaves half-written, and what is under test is the message.
+/// cannot be confused with the test's own assertion failures.
 async fn panic_message<F, T>(future: F) -> String
 where
     F: std::future::Future<Output = T> + Send + 'static,
@@ -112,8 +110,8 @@ async fn a_missed_peers_deadline_reports_what_the_hosts_saw() {
 async fn an_unanswerable_peer_report_degrades_to_a_line() {
     let net = common::LoopbackNetwork::new();
     let a = common::start_host(&net, common::NODE_A, "host-a").await;
-    // No app server was started for this host, so its endpoint is absent and the call
-    // fails rather than blocking.
+    // The host's app server is up, but no workspace is selected on it, so `sync.peers`
+    // answers `NotSynced` rather than blocking — the branch the report must degrade on.
     let hosts = [a];
     let message = panic_message(async move {
         let refs: Vec<&common::Host> = hosts.iter().collect();
@@ -131,7 +129,7 @@ async fn an_unanswerable_peer_report_degrades_to_a_line() {
         "the original condition must still be the headline: {message}"
     );
     assert!(
-        message.contains("sync.peers") || message.contains("host-a"),
+        message.contains("sync.peers failed:"),
         "the failed report must appear as its own line: {message}"
     );
 }

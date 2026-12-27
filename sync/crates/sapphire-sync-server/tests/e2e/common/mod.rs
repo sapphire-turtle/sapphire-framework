@@ -279,10 +279,33 @@ pub async fn poll_until_with_extra<F, T>(
 where
     F: FnMut() -> Option<T>,
 {
+    poll_until_with_extra_async(
+        move || std::future::ready(condition()),
+        what,
+        timeout,
+        extra,
+    )
+    .await
+}
+
+/// [`poll_until_with_extra`] for a condition that has to be awaited.
+///
+/// This is the one loop. Every other wait in this harness reaches it, so the deadline,
+/// the poll interval and the message shape exist once and cannot drift.
+pub async fn poll_until_with_extra_async<F, Fut, T>(
+    mut condition: F,
+    what: &str,
+    timeout: Duration,
+    extra: String,
+) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
     let deadline = Instant::now() + timeout;
     let mut polls: u64 = 0;
     loop {
-        if let Some(value) = condition() {
+        if let Some(value) = condition().await {
             return value;
         }
         polls += 1;
@@ -470,28 +493,18 @@ pub fn walk(root: &Path) -> Vec<std::path::PathBuf> {
 /// [`SyncRuntime::status`], say, which awaits the workspace table. The
 /// polling discipline is the same: name the condition, and let a missed one be a
 /// deadline rather than a blind sleep.
-pub async fn poll_until_async<F, Fut, T>(mut condition: F, what: &str) -> T
+pub async fn poll_until_async<F, Fut, T>(condition: F, what: &str) -> T
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    // Same loop as the sync condition, adapted only for the awaited call: the deadline,
-    // the poll interval and the message come from one place.
-    let deadline = Instant::now() + Duration::from_secs(POLL_TIMEOUT_SECS);
-    let mut polls: u64 = 0;
-    loop {
-        if let Some(value) = condition().await {
-            return value;
-        }
-        polls += 1;
-        if Instant::now() >= deadline {
-            panic!(
-                "never converged: {what} (gave up after {} polls over {:.1}s)",
-                polls, POLL_TIMEOUT_SECS as f64
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    poll_until_with_extra_async(
+        condition,
+        what,
+        Duration::from_secs(POLL_TIMEOUT_SECS),
+        String::new(),
+    )
+    .await
 }
 
 /// The text of `host`'s `<rel>` file, or `None` while it does not exist yet.
@@ -574,7 +587,7 @@ pub async fn peer_report(hosts: &[&Host]) -> String {
 /// Use this for waits where the interesting question on failure is *why* the propagation
 /// stopped, not merely that it did.
 pub async fn poll_until_with_peers<F, T>(
-    condition: F,
+    mut condition: F,
     what: &str,
     timeout: Duration,
     hosts: &[&Host],
@@ -582,10 +595,34 @@ pub async fn poll_until_with_peers<F, T>(
 where
     F: FnMut() -> Option<T>,
 {
-    // The report is taken before the wait starts, not from inside the panic: the hosts'
-    // IPC clients are still live at this point, and a diagnostic built later would be
-    // built against whatever state the failure left behind rather than the state the
-    // wait began in.
-    let report = peer_report(hosts).await;
-    poll_until_with_extra(condition, what, timeout, report).await
+    // Two snapshots, because the question on failure is both "was the pair ever
+    // connected" and "what did the wait leave behind". A pre-wait report alone reads
+    // `connected=true` for a settled pair no matter what broke — which is exactly the
+    // state of the converted call site, where `synced_pair` has already settled the
+    // pair — so on its own it cannot tell "never connected" from "connected but the
+    // edit never arrived".
+    let before = peer_report(hosts).await;
+    let owned: Vec<&Host> = hosts.to_vec();
+
+    // The deadline is checked here rather than left to the shared loop, so the
+    // post-wait snapshot can be taken after it has actually passed. Same interval,
+    // same message shape, same single place for the timeout.
+    let deadline = Instant::now() + timeout;
+    let mut polls: u64 = 0;
+    loop {
+        if let Some(value) = condition() {
+            return value;
+        }
+        polls += 1;
+        if Instant::now() >= deadline {
+            let after = peer_report(&owned).await;
+            std::panic::panic_any(format!(
+                "never converged: {what} (gave up after {polls} polls over {:.1}s)\n\
+                 --- before the wait ---\n{before}\
+                 --- after the deadline ---\n{after}",
+                timeout.as_secs_f64()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }

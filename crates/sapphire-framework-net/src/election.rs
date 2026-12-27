@@ -700,4 +700,70 @@ mod tests {
         assert_eq!(roles[&ws].primary, Some(b_id));
         assert_eq!(out.primary, vec![ws]);
     }
+
+    /// The claim that decides the incumbent is the one `best` picked, not the first
+    /// candidate carrying it. With two primary claims at different priorities, an
+    /// implementation that reads the priority off whichever claimant it met first would
+    /// compare against the wrong holder and keep the lower-priority one.
+    #[test]
+    fn preemption_compares_against_the_elected_claimant_not_the_first_one_listed() {
+        let id = ids(3);
+        let mut low_holder = cand(id[0], 1);
+        low_holder.claims_primary = true;
+        let mut high_holder = cand(id[1], 5);
+        high_holder.claims_primary = true;
+        // Listed first, but it only holds the secondary role.
+        let mut secondary = cand(id[2], 1);
+        secondary.claims_secondary = true;
+        let roles = elect(&[secondary, low_holder, high_holder], true);
+        // The elected claimant is the higher-ranked of the two primary claims (id[1], p5),
+        // so nothing outranks it and the role does not move.
+        assert_eq!(roles.primary, Some(id[1]));
+        assert_eq!(roles.secondary, Some(id[2]));
+    }
+
+    /// The mirror of the case above: when the elected claimant is the *lower*-priority
+    /// holder, a higher-priority claimant takes the role.
+    #[test]
+    fn preemption_moves_the_role_to_the_highest_priority_claimant() {
+        let id = ids(3);
+        let mut high_holder = cand(id[0], 9);
+        high_holder.claims_primary = true;
+        let mut low_holder = cand(id[2], 1);
+        low_holder.claims_primary = true;
+        let roles = elect(&[low_holder, high_holder], true);
+        assert_eq!(roles.primary, Some(id[0]));
+    }
+
+    /// `promote` gates only the fallback to the secondary claims. Preemption runs either
+    /// way: a higher-priority device that has not been heard claiming anything still takes
+    /// the role, because priority is the ledger's and does not change on its own.
+    #[test]
+    fn preemption_does_not_depend_on_the_promote_gate() {
+        let id = ids(2);
+        let holder = || {
+            let mut c = cand(id[0], 1);
+            c.claims_primary = true;
+            c
+        };
+        let newcomer = || cand(id[1], 7);
+        for promote in [false, true] {
+            let roles = elect(&[holder(), newcomer()], promote);
+            assert_eq!(roles.primary, Some(id[1]), "promote={promote}");
+        }
+    }
+
+    /// The incumbent's priority is looked up among the *eligible* candidates, so a device
+    /// of priority 0 that somehow holds the role is read as priority 0 and every eligible
+    /// claimant outranks it.
+    #[test]
+    fn a_priority_zero_incumbent_is_outranked_by_every_eligible_claimant() {
+        let id = ids(2);
+        let mut zero = cand(id[0], 0);
+        zero.claims_primary = true;
+        let mut eligible = cand(id[1], 1);
+        eligible.claims_primary = true;
+        let roles = elect(&[zero, eligible], true);
+        assert_eq!(roles.primary, Some(id[1]));
+    }
 }

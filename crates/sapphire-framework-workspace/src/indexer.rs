@@ -72,9 +72,15 @@ pub fn indexable_extensions() -> &'static [&'static str] {
         IMAGE_EXTENSIONS,
     ];
     // A const block, so the concatenation is compile-time and there is no second
-    // static list to keep in step with the four constants.
+    // static list to keep in step with the four constants. The length is const
+    // arithmetic over the groups, not a literal: a group that grows would otherwise
+    // overflow this array and fail with an error that says nothing about why.
+    const TOTAL: usize = MARKDOWN_EXTENSIONS.len()
+        + JSONL_EXTENSIONS.len()
+        + TOML_EXTENSIONS.len()
+        + IMAGE_EXTENSIONS.len();
     const FLAT: &[&str] = &{
-        let mut out: [&str; 12] = [""; 12];
+        let mut out: [&str; TOTAL] = [""; TOTAL];
         let mut i = 0;
         const GROUPS: usize = 4;
         let mut g = 0;

@@ -1210,6 +1210,13 @@ mod open_robustness_tests {
 
         assert!(Devices::open(&path).is_err());
     }
+    // Both of the tests below make a record unreadable with a mode bit, and that
+    // mechanism is unix-only: `PermissionsExt` and `Permissions::from_mode` do not
+    // exist on windows, so the test module would not compile there at all. On windows
+    // a chmod carries no meaning for ACLs, so there is no portable way to say "this
+    // file cannot be read" and the pair stays unix-only rather than being rewritten
+    // into something that proves less.
+    #[cfg(unix)]
     #[test]
     fn an_unreadable_record_is_reported_as_an_io_error() {
         // "I cannot read this" is not "this is corrupt": a permissions failure must
@@ -1243,6 +1250,7 @@ mod open_robustness_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_corrupt_record_beside_an_unreadable_one_is_a_file_error() {
         // The summary is one error for the whole ledger. It must not promote an io

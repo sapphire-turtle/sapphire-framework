@@ -1155,6 +1155,10 @@ mod directory_tests {
 
 #[cfg(test)]
 mod open_robustness_tests {
+    // Only the unix-gated tests below reach for `Error::source`, so the import goes
+    // with them: leaving it at the module head makes it unused on windows, where
+    // `-D unused_imports` then fails the build.
+    #[cfg(unix)]
     use std::error::Error as _;
 
     use super::tests::tmp;

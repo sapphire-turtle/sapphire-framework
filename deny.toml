@@ -26,9 +26,15 @@ yanked = "warn"
 # they never error and never register a hit; at the default `"warn"` each is
 # then reported `advisory-not-detected`. Those are warnings, and the exit code
 # comes from error-severity diagnostics alone, so they do not fail the run. This
-# line silences the noise — it is not what made the scheduled run red. The four
-# zip entries are vulnerability ignores, not unmaintained ones: they are detected
-# normally and register hits, so they are unaffected by this line either way.
+# line silences the noise — it is not what made the scheduled run red.
+#
+# RUSTSEC-2026-0724 is not one of those: it is a vulnerability on a crate that
+# arrives transitively and is detected normally, so it is load-bearing like any
+# other entry.
+#
+# The four zip entries are vulnerability ignores, not unmaintained ones: they are
+# detected normally and register hits, so they are unaffected by this line either
+# way.
 #
 # Two costs, stated. `allow` also silences `yanked-not-detected`, the same
 # "nothing matched" report for a yanked entry. And `advisory-withdrawn` only
@@ -54,6 +60,8 @@ ignore = [
     { id = "RUSTSEC-2026-0368", reason = "zip 8's ZipArchive::extract follows symlink targets outside the destination. Same path and reason as RUSTSEC-2026-0367: candle never calls extract." },
     { id = "RUSTSEC-2026-0369", reason = "zip 8's extract applies permissions through symlinks. Same path and reason as RUSTSEC-2026-0367: candle never calls extract." },
     { id = "RUSTSEC-2026-0429", reason = "zip 8's extract sizes a symlink-target buffer from the declared ZIP64 size. Same path and reason as RUSTSEC-2026-0367: candle never calls extract." },
+    # Vulnerability: local attack vector, availability only, and no upgrade this tree can take yet.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 stops reading the connection on an unknown message header field, cutting the program off the bus (local, availability only; patched in 6.9.0). Reached via eframe > egui-winit > accesskit_winit > accesskit_unix, which pins zbus ^5.19. Drop when accesskit_unix moves to zbus 6 (corundum-framework #192)." },
 ]
 
 [licenses]

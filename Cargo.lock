@@ -7645,7 +7645,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-bridge-headless"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "clap",
  "sapphire-framework-bridge",
@@ -7658,7 +7658,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "corundum-framework-service",
  "sapphire-framework-backend",
@@ -7680,7 +7680,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-backend"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "grain-id",
@@ -7700,7 +7700,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-bridge"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "clap",
@@ -7748,7 +7748,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-bridge-client"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "sapphire-framework-bridge-api",
  "sapphire-framework-ipc",
@@ -7760,7 +7760,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-embed"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "candle-core",
@@ -7783,7 +7783,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-frontmatter"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "indexmap",
  "jiff",
@@ -7795,7 +7795,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-gui"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "corundum-framework-gui",
  "corundum-framework-package",
@@ -7821,7 +7821,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-ipc"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "corundum-framework-platform",
  "libc",
@@ -7838,7 +7838,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-keys"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -7853,7 +7853,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-mcp"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "axum",
  "rmcp",
@@ -7871,7 +7871,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-net"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "data-encoding",
@@ -7896,7 +7896,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-registry"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -7911,7 +7911,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-retrieve"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "instant-distance",
  "redb",
@@ -7926,7 +7926,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-server"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -7982,14 +7982,14 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-service"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "corundum-framework-service",
 ]
 
 [[package]]
 name = "sapphire-framework-session"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "grain-id",
  "sapphire-framework-sync",
@@ -8003,7 +8003,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-settings"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "sapphire-framework-bridge-api",
  "serde",
@@ -8015,7 +8015,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-sync"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "grain-id",
  "ignore",
@@ -8034,7 +8034,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-track"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "redb",
  "tempfile",
@@ -8044,14 +8044,14 @@ dependencies = [
 
 [[package]]
 name = "sapphire-framework-update"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "corundum-framework-update",
 ]
 
 [[package]]
 name = "sapphire-framework-workspace"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "async-trait",
  "clap",
@@ -8083,7 +8083,7 @@ version = "1.0.2"
 
 [[package]]
 name = "sapphire-sync-cli"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -8099,7 +8099,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-core"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "anyhow",
  "grain-id",
@@ -8113,7 +8113,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-desktop"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "clap",
  "corundum-framework-build",
@@ -8124,7 +8124,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-headless"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "clap",
  "sapphire-framework-ipc",
@@ -8138,7 +8138,7 @@ dependencies = [
 
 [[package]]
 name = "sapphire-sync-server"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "grain-id",
  "sapphire-framework-net",

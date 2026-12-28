@@ -18,6 +18,8 @@
 //! - **The keys migration** ([`migrate_keys_to_data`]): `keys.toml` files found
 //!   under a migrated *cache* tree are moved into the matching per-workspace
 //!   directory of the *data* tree — they are secrets, not rebuildable cache.
+//!   Every kind migrates, not just the caller's, so a desktop-era file is not
+//!   left behind when the server initialises first (#276).
 //!
 //! Every move is a same-filesystem `std::fs::rename` when possible; if the
 //! rename fails (e.g. the trees are on different mounts, `EXDEV`), it falls
@@ -179,44 +181,50 @@ pub fn unsplit_app_dir(app_dir: &Path) -> std::io::Result<PathBuf> {
 /// (and protects an already-migrated `keys.toml` from being overwritten on
 /// later launches).
 ///
+/// Every kind is migrated, not just the caller's: a desktop-era
+/// `<app>/desktop/<uuid>/keys.toml` must not be left behind in the cache
+/// tree when the server starts first and the unsplit pass removes the
+/// per-kind directories before a desktop ever initialises again (#276).
+/// Kinds are taken in the same server-first order as [`unsplit_app_dir`];
+/// the destinations are per-kind, so two kinds' keys never collide.
+///
 /// The cache tree passed in should be the one *before* [`unsplit_app_dir`]
 /// runs, so that `<app>/<kind>/<uuid>/keys.toml` is still there to move.
-pub fn migrate_keys_to_data(
-    cache_app_dir: &Path,
-    data_app_dir: &Path,
-    kind: AppKind,
-) -> std::io::Result<()> {
-    let kind_str = kind.as_str();
-    let (cache_kind, data_kind) = (cache_app_dir.join(kind_str), data_app_dir.join(kind_str));
-    if !cache_kind.is_dir() || !data_kind.is_dir() {
-        return Ok(());
-    }
+pub fn migrate_keys_to_data(cache_app_dir: &Path, data_app_dir: &Path) -> std::io::Result<()> {
     let mut migrated_any = false;
-    for entry in std::fs::read_dir(&cache_kind)? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !is_uuid_name(&name) || !entry.file_type()?.is_dir() {
+    for kind in [AppKind::Server, AppKind::Desktop, AppKind::Cli] {
+        let kind_str = kind.as_str();
+        let (cache_kind, data_kind) = (cache_app_dir.join(kind_str), data_app_dir.join(kind_str));
+        if !cache_kind.is_dir() || !data_kind.is_dir() {
             continue;
         }
-        let dest = data_kind.join(&name);
-        // Once-per-uuid guard: a data-tree dir that already exists for this
-        // workspace means the migration (or later use) already happened.
-        if dest.exists() {
-            continue;
-        }
-        let key = cache_kind.join(&name).join("keys.toml");
-        if key.exists() {
-            std::fs::create_dir_all(&dest)?;
-            move_item(&key, &dest.join("keys.toml"))?;
-            migrated_any = true;
+        for entry in std::fs::read_dir(&cache_kind)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !is_uuid_name(&name) || !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let dest = data_kind.join(&name);
+            // Once-per-uuid guard: a data-tree dir that already exists for
+            // this workspace means the migration (or later use) already
+            // happened.
+            if dest.exists() {
+                continue;
+            }
+            let key = cache_kind.join(&name).join("keys.toml");
+            if key.exists() {
+                std::fs::create_dir_all(&dest)?;
+                move_item(&key, &dest.join("keys.toml"))?;
+                migrated_any = true;
+            }
         }
     }
     if migrated_any {
         tracing::warn!(
             "migrated per-workspace data (keys.toml) under {} for the first time",
-            kind_str
+            cache_app_dir.display()
         );
     }
     Ok(())
@@ -264,7 +272,6 @@ mod tests {
         migrate_keys_to_data(
             &cache.join("sapphire-ledger"),
             &data.join("sapphire-ledger"),
-            AppKind::Server,
         )
         .unwrap();
 
@@ -298,7 +305,6 @@ mod tests {
         migrate_keys_to_data(
             &cache.join("sapphire-ledger"),
             &data.join("sapphire-ledger"),
-            AppKind::Server,
         )
         .unwrap();
         // the data tree now owns the (already-migrated) file
@@ -309,7 +315,6 @@ mod tests {
         migrate_keys_to_data(
             &cache.join("sapphire-ledger"),
             &data.join("sapphire-ledger"),
-            AppKind::Server,
         )
         .unwrap();
 
@@ -318,6 +323,49 @@ mod tests {
             "rotated"
         );
         assert!(cache_uuid.join("keys.toml").exists()); // untouched, not moved back
+    }
+
+    #[test]
+    fn migrate_keys_to_data_covers_every_kind_not_just_the_callers() {
+        let root = tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let data = root.path().join("data");
+        let uuid = "2f1c0000-0000-4000-8000-000000000000";
+        // A desktop-era keys.toml and a server-era one, side by side.
+        for kind in ["server", "desktop", "cli"] {
+            let cache_uuid = cache.join("sapphire-ledger").join(kind).join(uuid);
+            std::fs::create_dir_all(&cache_uuid).unwrap();
+            std::fs::write(cache_uuid.join("keys.toml"), format!("k-{kind}")).unwrap();
+            // The data-side directory exists, as `init` prepares it before
+            // calling the migration.
+            std::fs::create_dir_all(data.join("sapphire-ledger").join(kind)).unwrap();
+        }
+
+        migrate_keys_to_data(
+            &cache.join("sapphire-ledger"),
+            &data.join("sapphire-ledger"),
+        )
+        .unwrap();
+
+        for kind in ["server", "desktop", "cli"] {
+            assert!(
+                data.join("sapphire-ledger")
+                    .join(kind)
+                    .join(uuid)
+                    .join("keys.toml")
+                    .exists(),
+                "{kind} keys must migrate"
+            );
+            assert!(
+                !cache
+                    .join("sapphire-ledger")
+                    .join(kind)
+                    .join(uuid)
+                    .join("keys.toml")
+                    .exists(),
+                "{kind} keys must leave the cache tree"
+            );
+        }
     }
 
     #[test]

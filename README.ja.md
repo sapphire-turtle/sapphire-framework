@@ -44,9 +44,8 @@ let ctx = AppContext::new("my-app");
 let ws = Workspace::from_root(ctx, Path::new("/path/to/workspace"))?;
 let state = WorkspaceState::open(ws)?;
 
-// mtime を見ずにワークスペース内の全ファイルを再インデックスする。
-// 変更のなかったファイルを飛ばす増分同期は `state.sync_retrieve()` を使う。
-let (upserted, removed) = state.sync()?;
+// すべてのMarkdown / JSON / JSONLファイルをretrieve DBへ同期（フル再インデックス）。
+let (upserted, removed) = state.sync_full()?;
 println!("{upserted} upserted, {removed} removed");
 ```
 

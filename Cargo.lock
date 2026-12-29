@@ -7981,13 +7981,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sapphire-framework-service"
-version = "0.32.0"
-dependencies = [
- "corundum-framework-service",
-]
-
-[[package]]
 name = "sapphire-framework-session"
 version = "0.32.0"
 dependencies = [

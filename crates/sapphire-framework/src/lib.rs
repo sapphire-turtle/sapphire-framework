@@ -38,7 +38,7 @@
 //! | `eframe` | `gui::app`, `gui::eframe` | `sapphire-framework-gui` with its `eframe` feature: a desktop window started the same way for every app |
 //! | `package` | `gui::package` | `sapphire-framework-gui` with its `package` feature: a desktop app as a cargo-packager package — its updater, first run and About rows (implies `eframe`) |
 //! | `mobile` | `gui::mobile` | `sapphire-framework-gui` with its `mobile` feature: a phone app hosting its server in-process (implies `eframe`, `server`, `p2p`, `ipc`) |
-//! | `service` | [`service`] | `sapphire-framework-service` |
+//! | `service` | [`service`] | `corundum-framework-service` (the OS service registration moved there, #381; this re-export crate is gone, #390) |
 //! | `http` | — | the app server's HTTP listener (`AppServer::http`) |
 //! | `frontmatter` | [`frontmatter`] | `sapphire-framework-frontmatter` |
 //! | `mcp` | [`mcp`] | `sapphire-framework-mcp`, plus the `mcp` subcommand and `/mcp` on the app server |

@@ -51,7 +51,8 @@ let state = WorkspaceState::open(ws)?;
 // Re-index every indexable file in the workspace, regardless of mtime. The set of
 // extensions is the indexer's own list — `is_indexable_path` in `indexer.rs`: the
 // markdown family, JSONL, TOML and images — not a fixed set of three. For the
-// incremental refresh that skips unchanged files, use `state.sync_retrieve()`.
+// incremental refresh that re-indexes only files whose mtime or size changed,
+// use `state.sync_retrieve()`.
 let (upserted, removed) = state.sync_full()?;
 println!("{upserted} upserted, {removed} removed");
 ```

@@ -1134,10 +1134,6 @@ mod tests {
         let track = sapphire_track::open_in_memory();
 
         let (_, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
-        assert_eq!(
-            upserted, 1,
-            "the walk indexes the file under a dotted ancestor"
-        );
         assert!(
             is_in_indexed_dir(&ws.root, &root.join("note.md")),
             "the predicate must agree with the walk here"

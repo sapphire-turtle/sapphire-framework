@@ -8,6 +8,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Removed
+- `sapphire-framework-service` is gone (#390, step 4 of #381). It re-exported `corundum-framework-service` for one release, and 0.32.0 was that release; nothing in the organisation depended on it. Depend on `corundum-framework-service` directly, or on the facade's `service` feature (`sapphire_framework::service`), which points at it. The legacy macOS labels (`net.fireturtle.sapphire.<app>`, `net.sapphire-turtle.<app>`) are still moved by `service install`, `uninstall` and `status`, through `ServiceSpec::legacy_labels`.
+
 ## [0.32.0] - 2026-12-25
 
 This heading also covers 0.30.0, 0.30.1 and 0.31.0, which went out without one. `sapphire-framework-gui` 0.30.1 and 0.31.0 no longer compile from crates.io with a fresh dependency resolution: they use egui 0.37, and corundum-framework 0.13.3, which their requirement accepts, uses egui 0.38. Move to this release. The API crates' wire versions are `sapphire-framework-bridge-api` 5.0.0, `sapphire-framework-server-api` 10.0.0 and `sapphire-sync-api` 1.0.2.

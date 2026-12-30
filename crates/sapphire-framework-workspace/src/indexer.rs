@@ -108,12 +108,11 @@ pub fn indexable_extensions() -> &'static [&'static str] {
 /// decides where an app may put its files, and getting it wrong fails silently
 /// (#84).
 ///
-/// The walk prunes from the file upwards, so every ancestor of the file counts,
-/// the workspace root's own name and its ancestors included: a workspace at
-/// `/home/u/.local/share/app/ws` has nothing indexed, and one at
-/// `/home/u/share/app/ws` has everything indexed. Pass a path relative to the
-/// root or an absolute one; both are answered the same way, because only the
-/// directory chain is examined.
+/// The walk starts *at* the root, so `filter_entry` sees the root's own name
+/// and everything below it, and never the root's ancestors: a workspace at
+/// `/home/u/.local/share/app/ws` has everything below it indexed, dotted
+/// ancestors included. That is why the root is an argument — without it there
+/// is no way to tell a pruned directory from one the walk never looked at.
 ///
 /// The file's own name is not examined — `filter_entry` returns `true` for every
 /// non-directory — so a dotted file name is fine.
@@ -122,19 +121,37 @@ pub fn indexable_extensions() -> &'static [&'static str] {
 /// becomes a *document*: a symlink is not followed (`follow_links(false)`), and
 /// non-UTF-8 text or an image over [`MAX_IMAGE_BYTES`] is walked but yields no
 /// document (#84).
-pub fn is_in_indexed_dir(path: &Path) -> bool {
-    is_indexable_path(path)
-        && path
-            .parent()
-            .map(|parent| {
-                parent.components().all(|c| match c {
-                    std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
-                    // The filesystem root, a Windows prefix and `.` are not
-                    // directories the walk skips.
-                    _ => true,
-                })
-            })
-            .unwrap_or(true)
+pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
+    if !is_indexable_path(path) {
+        return false;
+    }
+    let root = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(root))
+            .unwrap_or_else(|_| root.to_path_buf())
+    };
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    // Only the components between the root and the file are examined. The walk
+    // never descends into a dotted directory, so a dotted ancestor of the root
+    // is not a reason to skip a file below it. The file's own name is dropped
+    // with it: `filter_entry` returns true for every non-directory, so a dotted
+    // file name is never pruned.
+    let parents = path.parent().unwrap_or(path.as_path());
+    parents
+        .components()
+        .skip(root.components().count())
+        .all(|c| match c {
+            std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
+            // The filesystem root, a Windows prefix and `.` are not directories
+            // the walk skips.
+            _ => true,
+        })
 }
 
 /// Generate a stable `i64` document ID from a file path (FNV-1a).
@@ -853,36 +870,51 @@ mod tests {
     }
 
     #[test]
-    fn is_in_indexed_dir_rejects_dotted_directories_at_any_depth() {
+    fn is_in_indexed_dir_rejects_dotted_directories_below_the_root() {
         // The rule that decides where an app may put its data: the bulk walkers
-        // skip a dotted directory at any depth, the workspace marker included.
-        assert!(is_in_indexed_dir(Path::new("/ws/note.md")));
-        assert!(is_in_indexed_dir(Path::new("/ws/sub/deep/note.md")));
-        assert!(!is_in_indexed_dir(Path::new("/ws/.sapphire-app/note.md")));
-        assert!(!is_in_indexed_dir(Path::new("/ws/.hidden/sub/note.md")));
-        assert!(!is_in_indexed_dir(Path::new("/ws/sub/.hidden/note.md")));
-        // `filter_entry` returns true for every non-directory, so a dotted file
-        // name is never pruned.
-        assert!(is_in_indexed_dir(Path::new("/ws/.note.md")));
-        // Relative paths are answered the same way.
-        assert!(is_in_indexed_dir(Path::new("sub/note.md")));
-        assert!(!is_in_indexed_dir(Path::new(".sapphire-app/note.md")));
-        // A dotted directory anywhere in the chain counts, however deep the
-        // workspace root sits — the walk prunes it before it reaches the file.
-        assert!(!is_in_indexed_dir(Path::new(
-            "/home/u/.local/share/app/ws/note.md"
-        )));
-        assert!(!is_in_indexed_dir(Path::new(
-            "/home/u/.local/share/app/ws/sub/note.md"
-        )));
-        // The same workspace under an undotted root is indexed.
-        assert!(is_in_indexed_dir(Path::new("/home/u/share/app/ws/note.md")));
+        // skip a dotted directory at any depth below the root, the workspace
+        // marker included.
+        let ws = Path::new("/ws");
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/note.md")));
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/sub/deep/note.md")));
+        assert!(!is_in_indexed_dir(
+            ws,
+            Path::new("/ws/.sapphire-app/note.md")
+        ));
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/.hidden/sub/note.md")));
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/sub/.hidden/note.md")));
+        // A dotted *file* name is not examined either: `filter_entry` returns
+        // true for every non-directory, so the file is walked.
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/.note.md")));
+        // A relative path is resolved against the root and answered the same way.
+        assert!(is_in_indexed_dir(ws, Path::new("sub/note.md")));
+        assert!(!is_in_indexed_dir(ws, Path::new(".sapphire-app/note.md")));
         // `..` is not collapsed — it is a component the walk does not prune on, so
         // the dotted directory it names is still judged.
-        assert!(!is_in_indexed_dir(Path::new("/ws/sub/../.hidden/n.md")));
-        assert!(!is_in_indexed_dir(Path::new("sub/../.hidden/n.md")));
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/sub/../.hidden/n.md")));
         // A non-indexable extension is out regardless of location.
-        assert!(!is_in_indexed_dir(Path::new("/ws/note.pdf")));
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/note.pdf")));
+    }
+
+    /// The root's own name and its ancestors are above the walk, so they never
+    /// prune it. fluo10's review found the predicate answering `false` for a
+    /// workspace under a dotted ancestor while the walk indexed the file.
+    #[test]
+    fn is_in_indexed_dir_ignores_dotted_ancestors_of_the_root() {
+        let deep = Path::new("/home/u/.local/share/app/ws");
+        assert!(is_in_indexed_dir(
+            deep,
+            Path::new("/home/u/.local/share/app/ws/note.md")
+        ));
+        assert!(is_in_indexed_dir(
+            deep,
+            Path::new("/home/u/.local/share/app/ws/sub/n.md")
+        ));
+        // A dotted directory *below* that root still prunes.
+        assert!(!is_in_indexed_dir(
+            deep,
+            Path::new("/home/u/.local/share/app/ws/.hidden/n.md")
+        ));
     }
 
     #[test]
@@ -916,11 +948,41 @@ mod tests {
         // And per path, the predicate is the walk's own answer.
         for (rel, indexed) in layout {
             assert_eq!(
-                is_in_indexed_dir(&tmp.path().join(rel)),
+                is_in_indexed_dir(&ws.root, &tmp.path().join(rel)),
                 indexed,
                 "{rel} disagrees with the walk"
             );
         }
+    }
+
+    /// The same cross-check with a dotted *ancestor* of the workspace root, which
+    /// is the case that caught the bug: the walk starts at the root, so a dotted
+    /// ancestor is not a reason to skip anything below it.
+    #[test]
+    fn is_in_indexed_dir_agrees_with_the_walk_under_a_dotted_root() {
+        let outer = tempfile::Builder::new()
+            .prefix(".dotted-outer-")
+            .tempdir()
+            .unwrap();
+        let root = outer.path().join("ws");
+        fs::create_dir_all(root.join(".indexer-hook-test")).unwrap();
+        fs::write(root.join("note.md"), "x").unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::write(root.join(".hidden/ok.md"), "x").unwrap();
+        let ws = Workspace::from_root(ctx(), &root).unwrap();
+        let db = open_redb(&root.join("retrieve.db")).unwrap();
+        let track = sapphire_track::open_in_memory();
+
+        let (upserted, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
+        assert_eq!(
+            upserted, 1,
+            "the walk indexes the file under a dotted ancestor"
+        );
+        assert!(
+            is_in_indexed_dir(&ws.root, &root.join("note.md")),
+            "the predicate must agree with the walk here"
+        );
+        assert!(!is_in_indexed_dir(&ws.root, &root.join(".hidden/ok.md")));
     }
 
     #[test]

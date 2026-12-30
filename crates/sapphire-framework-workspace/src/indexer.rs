@@ -1062,7 +1062,7 @@ mod tests {
 
         // Compare the *sets*, not the counts: the walk and the predicate can
         // both be wrong by the same amount and the counts still agree.
-        let (upserted, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
+        let (_, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
         let accepted: Vec<_> = layout
             .iter()
             .filter(|(rel, _)| is_in_indexed_dir(&ws.root, &tmp.path().join(rel)))
@@ -1133,7 +1133,7 @@ mod tests {
         let db = open_redb(&root.join("retrieve.db")).unwrap();
         let track = sapphire_track::open_in_memory();
 
-        let (upserted, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
+        let (_, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
         assert_eq!(
             upserted, 1,
             "the walk indexes the file under a dotted ancestor"

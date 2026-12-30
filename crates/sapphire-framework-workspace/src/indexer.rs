@@ -1071,6 +1071,30 @@ mod tests {
         }
     }
 
+    /// The two spellings of one Windows directory must compare equal, which is
+    /// what `Workspace::root` (canonicalised, long form) and a caller's path
+    /// (8.3 form) actually are on a runner.
+    #[test]
+    fn two_spellings_of_one_windows_directory_are_the_same_root() {
+        if !cfg!(windows) {
+            return;
+        }
+        let short = Path::new(r"C:\Users\RUNNER~1\AppData\Local\Temp\ws");
+        let long = short.canonicalize().unwrap_or_else(|_| short.to_path_buf());
+        assert!(
+            below_or_equal(&long.join("top.md"), &long),
+            "{long:?} is not below itself"
+        );
+        assert!(
+            below_or_equal(&long.join("sub/top.md"), &long),
+            "{long:?} is not below itself"
+        );
+        assert!(
+            !below_or_equal(&long.join("..").join("other/top.md"), &long),
+            "a path that climbs out is not below the root"
+        );
+    }
+
     /// The same cross-check with a dotted *ancestor* of the workspace root, which
     /// is the case that caught the bug: the walk starts at the root, so a dotted
     /// ancestor is not a reason to skip anything below it.

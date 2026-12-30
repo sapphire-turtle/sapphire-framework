@@ -825,7 +825,7 @@ impl WorkspaceState {
     ///
     /// The indexable set is the indexer's own list —
     /// `indexer::is_indexable_path`, the markdown family, JSONL, TOML and
-    /// images — not a fixed three extensions. For the refresh that re-indexes only files whose
+    /// images. For the refresh that re-indexes only files whose
     /// recorded mtime or size changed, use
     /// [`sync_retrieve`](Self::sync_retrieve); the two have identical
     /// signatures, so a wrong pick compiles and passes silently.
@@ -837,8 +837,8 @@ impl WorkspaceState {
     /// counterpart of [`sync_full`](Self::sync_full).
     ///
     /// Only re-indexes files whose recorded mtime or size has changed since
-    /// the last run; unchanged files are left alone, and nothing is swept
-    /// off paths that vanished.
+    /// the last run; unchanged files are left alone. Like [`sync_full`](Self::sync_full),
+    /// it still sweeps the DB of paths that vanished from disk.
     /// Does **not** perform any git sync.
     ///
     /// Returns `(upserted, removed)`.

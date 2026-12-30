@@ -114,6 +114,13 @@ pub fn indexable_extensions() -> &'static [&'static str] {
 /// ancestors included. That is why the root is an argument — without it there
 /// is no way to tell a pruned directory from one the walk never looked at.
 ///
+/// A relative `root` is taken against the cwd and a relative `path` against that
+/// same absolute root, so the two always share one base. The comparison is
+/// lexical: `.` and `..` are neither resolved nor pruned, exactly as the walk
+/// treats them — a `..` names a directory the walk does not skip, and a path
+/// that climbs above the root is not one the walk enumerates, so it answers
+/// `false`.
+///
 /// The file's own name is not examined — `filter_entry` returns `true` for every
 /// non-directory — so a dotted file name is fine.
 ///
@@ -125,27 +132,36 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     if !is_indexable_path(path) {
         return false;
     }
-    let root = if root.is_absolute() {
+    let abs_root = if root.is_absolute() {
         root.to_path_buf()
     } else {
         std::env::current_dir()
             .map(|cwd| cwd.join(root))
             .unwrap_or_else(|_| root.to_path_buf())
     };
-    let path = if path.is_absolute() {
+    let abs_path = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        root.join(path)
+        abs_root.join(path)
     };
+    // A path that is not at or below the root is not one the walk can reach, so
+    // it is not one the rule describes. Without this guard the component skip
+    // below would run off the end of a shorter path and answer `true` for a file
+    // nowhere near the workspace. The check is lexical and `..` is not resolved,
+    // so `/ws/../other` still shares the root's prefix and is judged on the
+    // components after it — the same components the walk would see.
+    if abs_path != abs_root && !abs_path.starts_with(&abs_root) {
+        return false;
+    }
     // Only the components between the root and the file are examined. The walk
     // never descends into a dotted directory, so a dotted ancestor of the root
     // is not a reason to skip a file below it. The file's own name is dropped
     // with it: `filter_entry` returns true for every non-directory, so a dotted
     // file name is never pruned.
-    let parents = path.parent().unwrap_or(path.as_path());
+    let parents = abs_path.parent().unwrap_or(abs_path.as_path());
     parents
         .components()
-        .skip(root.components().count())
+        .skip(abs_root.components().count())
         .all(|c| match c {
             std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
             // The filesystem root, a Windows prefix and `.` are not directories
@@ -894,6 +910,14 @@ mod tests {
         assert!(!is_in_indexed_dir(ws, Path::new("/ws/sub/../.hidden/n.md")));
         // A non-indexable extension is out regardless of location.
         assert!(!is_in_indexed_dir(ws, Path::new("/ws/note.pdf")));
+        // A path outside the root is not one the walk reaches, so it is `false`
+        // rather than a vacuous `true` from the component skip running off the end.
+        assert!(!is_in_indexed_dir(ws, Path::new("/other/note.md")));
+        assert!(!is_in_indexed_dir(ws, Path::new("/wsother/note.md")));
+        // A `..` is not resolved, so `/ws/../other` keeps the root's prefix and is
+        // judged on what follows it; the walk would see the same components.
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/../.hidden/n.md")));
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/../top.md")));
     }
 
     /// The root's own name and its ancestors are above the walk, so they never
@@ -983,6 +1007,21 @@ mod tests {
             "the predicate must agree with the walk here"
         );
         assert!(!is_in_indexed_dir(&ws.root, &root.join(".hidden/ok.md")));
+    }
+
+    /// A relative `path` is resolved against the root, so a `..` that climbs out
+    /// of it is still judged on the components after the root — which is what the
+    /// walk sees, since it enumerates from the root down.
+    #[test]
+    fn is_in_indexed_dir_judges_a_relative_path_against_the_root() {
+        let (_tmp, ws, _db, _track) = make_workspace();
+        // A `..` that stays inside the root is judged on what follows it, as the
+        // walk judges it.
+        assert!(!is_in_indexed_dir(
+            &ws.root,
+            Path::new("sub/../.hidden/ok.md")
+        ));
+        assert!(is_in_indexed_dir(&ws.root, Path::new("sub/../ok.md")));
     }
 
     #[test]

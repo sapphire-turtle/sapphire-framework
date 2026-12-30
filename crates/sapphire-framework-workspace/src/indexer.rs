@@ -99,6 +99,24 @@ pub fn indexable_extensions() -> &'static [&'static str] {
     FLAT
 }
 
+/// A path made absolute against the cwd, or `None` when it already is one.
+///
+/// `std::path::absolute` is the right tool and not enough on its own: on Windows
+/// it canonicalizes `\\?\` and `\\.\` prefixes, which `starts_with` then compares
+/// against a root that carries none of them. Those prefixes are stripped here so
+/// the comparison is between two paths spelled the same way.
+fn absolute(path: &Path) -> Option<PathBuf> {
+    let abs = std::path::absolute(path).ok()?;
+    let text = abs.to_string_lossy().into_owned();
+    let stripped = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+        .or_else(|| text.strip_prefix(r"\\.\").map(str::to_owned))
+        .unwrap_or(text);
+    Some(PathBuf::from(stripped))
+}
+
 /// `true` if a file at `path` is picked up by a bulk sync: its extension is
 /// indexable **and** none of its **parent** directories is dotted.
 ///
@@ -121,6 +139,12 @@ pub fn indexable_extensions() -> &'static [&'static str] {
 /// that climbs above the root is not one the walk enumerates, so it answers
 /// `false`.
 ///
+/// Both paths are normalised before they are compared, because a caller may hand
+/// over two spellings of the same directory. Windows is the case that bites:
+/// `std::env::temp_dir()` is `C:\Users\RUNNER~1\...` and `std::fs::canonicalize`
+/// expands it to `C:\Users\Runner\...`, so a raw `starts_with` says two equal
+/// roots are different and every file under them answers `false`.
+///
 /// The file's own name is not examined — `filter_entry` returns `true` for every
 /// non-directory — so a dotted file name is fine.
 ///
@@ -132,13 +156,13 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     if !is_indexable_path(path) {
         return false;
     }
-    let abs_root = if root.is_absolute() {
-        root.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(root))
-            .unwrap_or_else(|_| root.to_path_buf())
+    let abs_root = match absolute(root) {
+        Some(p) => p,
+        None => return false,
     };
+    // A relative `path` is resolved against the root, not the cwd: the root is
+    // the base the walk enumerates from, so it is the base the answer must be
+    // given against.
     let abs_path = if path.is_absolute() {
         path.to_path_buf()
     } else {

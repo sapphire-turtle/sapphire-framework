@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -53,6 +53,47 @@ pub fn is_indexable_path(path: &Path) -> bool {
         || IMAGE_EXTENSIONS.contains(&ext.as_str())
 }
 
+/// `true` if `path` is at or below `root`, compared the way the filesystem on
+/// Windows compares names — case-insensitively there, case-sensitively
+/// elsewhere. Both arguments must already be absolute and normalised by
+/// [`absolute`].
+///
+/// A plain `starts_with` is not enough: `Workspace::root` is canonicalised, so
+/// it carries the long `C:\Users\...` form, while a caller's path may carry the
+/// 8.3 `C:\Users\RUNNER~1\...` form or a different casing of the same name.
+/// A case-sensitive comparison called those two spellings of one directory
+/// different roots and answered `false` for every file under the workspace.
+fn below_or_equal(path: &Path, root: &Path) -> bool {
+    if path == root {
+        return true;
+    }
+    let mut p = path.components();
+    let mut r = root.components();
+    loop {
+        match (p.next(), r.next()) {
+            // The root ran out: everything left is below it.
+            (_, None) => return true,
+            // The path ran out first, and it was not the root itself.
+            (None, _) => return false,
+            (Some(a), Some(b)) => {
+                let equal = match (a, b) {
+                    (Component::Normal(x), Component::Normal(y)) => {
+                        if cfg!(windows) {
+                            x.eq_ignore_ascii_case(y)
+                        } else {
+                            x == y
+                        }
+                    }
+                    (x, y) => x == y,
+                };
+                if !equal {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
 /// `true` if `path` is indexed as an image.
 pub fn is_image_path(path: &Path) -> bool {
     IMAGE_EXTENSIONS.contains(&extension(path).as_str())
@@ -99,22 +140,26 @@ pub fn indexable_extensions() -> &'static [&'static str] {
     FLAT
 }
 
-/// A path made absolute against the cwd, or `None` when it already is one.
-///
-/// `std::path::absolute` is the right tool and not enough on its own: on Windows
-/// it canonicalizes `\\?\` and `\\.\` prefixes, which `starts_with` then compares
-/// against a root that carries none of them. Those prefixes are stripped here so
-/// the comparison is between two paths spelled the same way.
+/// A path made absolute against the cwd, or `None` when it is already absolute.
 fn absolute(path: &Path) -> Option<PathBuf> {
-    let abs = std::path::absolute(path).ok()?;
-    let text = abs.to_string_lossy().into_owned();
+    if path.is_absolute() {
+        return Some(normalise(path));
+    }
+    let cwd = std::env::current_dir().ok()?;
+    Some(normalise(&cwd.join(path)))
+}
+
+/// Strip the Windows verbatim prefixes `std::path::absolute` adds, so a path can
+/// be compared with one that went through `canonicalize` instead.
+fn normalise(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
     let stripped = text
         .strip_prefix(r"\\?\UNC\")
         .map(|rest| format!(r"\\{rest}"))
         .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
         .or_else(|| text.strip_prefix(r"\\.\").map(str::to_owned))
-        .unwrap_or(text);
-    Some(PathBuf::from(stripped))
+        .unwrap_or_else(|| text.into_owned());
+    PathBuf::from(stripped)
 }
 
 /// `true` if a file at `path` is picked up by a bulk sync: its extension is
@@ -139,11 +184,13 @@ fn absolute(path: &Path) -> Option<PathBuf> {
 /// that climbs above the root is not one the walk enumerates, so it answers
 /// `false`.
 ///
-/// Both paths are normalised before they are compared, because a caller may hand
-/// over two spellings of the same directory. Windows is the case that bites:
-/// `std::env::temp_dir()` is `C:\Users\RUNNER~1\...` and `std::fs::canonicalize`
-/// expands it to `C:\Users\Runner\...`, so a raw `starts_with` says two equal
-/// roots are different and every file under them answers `false`.
+/// Both paths are normalised and compared case-insensitively on Windows, because
+/// a caller may hand over two spellings of the same directory:
+/// `std::env::temp_dir()` is `C:\Users\RUNNER~1\...` while
+/// `std::fs::canonicalize` expands it to `C:\Users\Runner\...`, and
+/// `Workspace::root` is canonicalised. A case-sensitive, prefix-exact `starts_with`
+/// called those two equal roots different and answered `false` for every file
+/// under the workspace — which is how Windows CI caught it.
 ///
 /// The file's own name is not examined — `filter_entry` returns `true` for every
 /// non-directory — so a dotted file name is fine.
@@ -164,7 +211,10 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     // the base the walk enumerates from, so it is the base the answer must be
     // given against.
     let abs_path = if path.is_absolute() {
-        path.to_path_buf()
+        match absolute(path) {
+            Some(p) => p,
+            None => return false,
+        }
     } else {
         abs_root.join(path)
     };
@@ -174,7 +224,14 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     // nowhere near the workspace. The check is lexical and `..` is not resolved,
     // so `/ws/../other` still shares the root's prefix and is judged on the
     // components after it — the same components the walk would see.
-    if abs_path != abs_root && !abs_path.starts_with(&abs_root) {
+    //
+    // Case-insensitive on Windows, because the two spellings of one directory
+    // differ in case there: `Workspace::root` is canonicalised, which yields the
+    // long `C:\Users\...` form, while a caller's path may carry the 8.3
+    // `C:\Users\RUNNER~1\...` form or a different casing of the same name. A
+    // case-sensitive `starts_with` called those two different roots and answered
+    // `false` for every file under the workspace.
+    if !below_or_equal(&abs_path, &abs_root) {
         return false;
     }
     // Only the components between the root and the file are examined. The walk

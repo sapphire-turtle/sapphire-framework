@@ -140,13 +140,25 @@ pub fn indexable_extensions() -> &'static [&'static str] {
     FLAT
 }
 
-/// A path made absolute against the cwd, or `None` when it is already absolute.
+/// A path made absolute against the cwd, or `None` when it cannot be made one.
 fn absolute(path: &Path) -> Option<PathBuf> {
     if path.is_absolute() {
         return Some(normalise(path));
     }
     let cwd = std::env::current_dir().ok()?;
     Some(normalise(&cwd.join(path)))
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    #[test]
+    fn probe_absolute() {
+        let p = Path::new("C:\\Users\\RUNNER~1\\x");
+        println!("is_absolute={}", p.is_absolute());
+        println!("prefix={:?}", p.components().next());
+        println!("abs={:?}", absolute(p));
+    }
 }
 
 /// Strip the Windows verbatim prefixes `std::path::absolute` adds, so a path can
@@ -225,12 +237,11 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     // so `/ws/../other` still shares the root's prefix and is judged on the
     // components after it — the same components the walk would see.
     //
-    // Case-insensitive on Windows, because the two spellings of one directory
-    // differ in case there: `Workspace::root` is canonicalised, which yields the
-    // long `C:\Users\...` form, while a caller's path may carry the 8.3
-    // `C:\Users\RUNNER~1\...` form or a different casing of the same name. A
-    // case-sensitive `starts_with` called those two different roots and answered
-    // `false` for every file under the workspace.
+    // Both sides are normalised, because the two spellings of one Windows
+    // directory differ in more than case: `Workspace::root` is canonicalised and
+    // carries the long `C:\Users\...` form, while a caller's path may carry the
+    // 8.3 `C:\Users\RUNNER~1\...` form. Comparing those two raw called them
+    // different roots and answered `false` for every file under the workspace.
     if !below_or_equal(&abs_path, &abs_root) {
         return false;
     }

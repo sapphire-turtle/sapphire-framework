@@ -741,7 +741,7 @@ mod tests {
     /// p1 holder stays primary, so the p9 claimant gets nothing. Both are primary claimants,
     /// so `best` alone would elect the p9 device — preemption is what moves the role.
     #[test]
-    fn preemption_moves_the_role_to_the_highest_priority_claimant() {
+    fn preemption_moves_the_role_off_a_lower_priority_holder() {
         let id = ids(2);
         let mut weak = cand(id[0], 1);
         weak.claims_primary = true;
@@ -773,7 +773,7 @@ mod tests {
     /// preemption branch: the p0 device is listed first and claims the role, and the p1
     /// claimant still takes it.
     #[test]
-    fn a_priority_zero_incumbent_is_outranked_by_every_eligible_claimant() {
+    fn a_priority_zero_device_is_filtered_out_before_the_election() {
         let id = ids(2);
         let mut zero = cand(id[0], 0);
         zero.claims_primary = true;

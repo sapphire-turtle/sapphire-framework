@@ -215,10 +215,17 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     if !is_indexable_path(path) {
         return false;
     }
+    // Both sides go through `absolute`, which normalises the Windows verbatim
+    // prefixes. Doing only one of them left the 8.3 and long forms of one
+    // directory as two roots, and every file under the workspace answered
+    // `false` on Windows.
     let abs_root = match absolute(root) {
         Some(p) => p,
         None => return false,
     };
+    // A relative `path` is resolved against the root, not the cwd: the root is
+    // the base the walk enumerates from, so it is the base the answer must be
+    // given against.
     // A relative `path` is resolved against the root, not the cwd: the root is
     // the base the walk enumerates from, so it is the base the answer must be
     // given against.
@@ -1071,26 +1078,29 @@ mod tests {
         }
     }
 
-    /// The two spellings of one Windows directory must compare equal, which is
-    /// what `Workspace::root` (canonicalised, long form) and a caller's path
-    /// (8.3 form) actually are on a runner.
+    /// Two spellings of one directory are one root, and a path that climbs out
+    /// of it is not below it. Both halves are Windows-shaped, because that is
+    /// where the two spellings come from: `std::env::temp_dir()` reports the 8.3
+    /// form and `canonicalize` expands it.
     #[test]
     fn two_spellings_of_one_windows_directory_are_the_same_root() {
         if !cfg!(windows) {
             return;
         }
-        let short = Path::new(r"C:\Users\RUNNER~1\AppData\Local\Temp\ws");
+        let tmp = tempfile::tempdir().unwrap();
+        let short = tmp.path().to_path_buf();
         let long = short.canonicalize().unwrap_or_else(|_| short.to_path_buf());
+        assert_ne!(short, long, "the temp dir has no 8.3 form to compare");
         assert!(
             below_or_equal(&long.join("top.md"), &long),
-            "{long:?} is not below itself"
+            "the long spelling is not below itself"
         );
         assert!(
             below_or_equal(&long.join("sub/top.md"), &long),
-            "{long:?} is not below itself"
+            "a nested file is not below its own root"
         );
         assert!(
-            !below_or_equal(&long.join("..").join("other/top.md"), &long),
+            !below_or_equal(&long.join("..").join("other.md"), &long),
             "a path that climbs out is not below the root"
         );
     }

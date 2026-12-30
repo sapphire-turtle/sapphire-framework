@@ -819,15 +819,26 @@ impl WorkspaceState {
 
     // ── bulk sync ─────────────────────────────────────────────────────────────
 
-    /// Scan the workspace and sync all files into the retrieve DB (full re-index).
+    /// Scan the workspace and re-index **every** indexable file into the
+    /// retrieve DB, regardless of mtime or size, then sweep the DB of
+    /// paths no longer on disk. Returns `(upserted, removed)`.
+    ///
+    /// The indexable set is the indexer's own list —
+    /// `indexer::is_indexable_path`, the markdown family, JSONL, TOML and
+    /// images. For the refresh that re-indexes only files whose
+    /// recorded mtime or size changed, use
+    /// [`sync_retrieve`](Self::sync_retrieve); the two have identical
+    /// signatures, so a wrong pick compiles and passes silently.
     pub fn sync_full(&self) -> Result<(usize, usize)> {
         sync_workspace(&self.workspace, self.retrieve_db(), self.track_db())
     }
 
-    /// Run a mtime/size-based incremental retrieve cache refresh.
+    /// Run a mtime/size-based incremental retrieve cache refresh — the
+    /// counterpart of [`sync_full`](Self::sync_full).
     ///
     /// Only re-indexes files whose recorded mtime or size has changed since
-    /// the last run.
+    /// the last run; unchanged files are left alone. Like [`sync_full`](Self::sync_full),
+    /// it still sweeps the DB of paths that vanished from disk.
     /// Does **not** perform any git sync.
     ///
     /// Returns `(upserted, removed)`.

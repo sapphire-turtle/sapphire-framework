@@ -252,15 +252,43 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     if !below_or_equal(&abs_path, &abs_root) {
         return false;
     }
-    // Only the components between the root and the file are examined. The walk
-    // never descends into a dotted directory, so a dotted ancestor of the root
-    // is not a reason to skip a file below it. The file's own name is dropped
-    // with it: `filter_entry` returns true for every non-directory, so a dotted
-    // file name is never pruned.
-    let parents = abs_path.parent().unwrap_or(abs_path.as_path());
+    below_root_is_undotted(&abs_path, &abs_root)
+}
+
+/// `true` when no directory between `root` and `path` is dotted.
+///
+/// Only the components between the root and the file are examined. The walk
+/// never descends into a dotted directory, so a dotted ancestor of the root is
+/// not a reason to skip a file below it. The file's own name is dropped with
+/// it: `filter_entry` returns true for every non-directory, so a dotted file
+/// name is never pruned.
+///
+/// Both arguments must already be absolute and normalised by [`absolute`], and
+/// one must be at or below the other.
+///
+/// The root's own `Prefix` (Windows' `C:\`) and `RootDir` components are
+/// filtered out of *both* sides before the skip, and the skip counts only
+/// `Normal` components. Counting the root's components as they come shifts the
+/// skip by one on Windows — there the root `C:\ws` has three components of
+/// which one is `Normal` — and makes the first directory below the root look
+/// like a dotted ancestor of it, so `ws\sub\ok.md` answered `false`. On Linux
+/// a path carries no `Prefix`, the two counts coincided, and the bug stayed
+/// hidden until a Windows runner ran it.
+fn below_root_is_undotted(path: &Path, root: &Path) -> bool {
+    let parents = path.parent().unwrap_or(path);
+    let root_dirs = root
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .count();
     parents
         .components()
-        .skip(abs_root.components().count())
+        .filter(|c| {
+            !matches!(
+                c,
+                std::path::Component::Prefix(_) | std::path::Component::RootDir
+            )
+        })
+        .skip(root_dirs)
         .all(|c| match c {
             std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
             // The filesystem root, a Windows prefix and `.` are not directories
@@ -982,6 +1010,61 @@ mod tests {
         assert!(is_image_path(Path::new("a.JPEG")));
         assert!(!is_image_path(Path::new("a.md")));
         assert!(!is_image_path(Path::new("a.txt")));
+    }
+
+    /// The skip counts directories, not components: the root's and the path's
+    /// `Prefix`/`RootDir` are dropped from both sides before the skip, and only
+    /// `Normal` components are counted.
+    ///
+    /// The bug this guards: the skip was `abs_root.components().count()` over
+    /// the raw list. On Windows the root `C:\ws` is `[Prefix("C:"), RootDir,
+    /// Normal("ws")]` — three components, one directory — so the skip ran one
+    /// directory too far and `ws\sub\ok.md` answered `false`. The path side was
+    /// unfiltered, so a `Prefix`/`RootDir` there shifted the same count the
+    /// other way.
+    ///
+    /// **This test does not reproduce that defect on Linux, and cannot.** A
+    /// `Component::Prefix` only exists on Windows; on Linux `Path::new("/").join("C:")`
+    /// is `Normal("C:")`, indistinguishable from a real directory name, so the
+    /// raw count and the directory count agree and the original code passes here
+    /// too. Verified by mutating `below_root_is_undotted` back to the raw count:
+    /// all 96 tests still pass. What this test pins is the invariant the fix
+    /// rests on — the dotted-directory rule holds at every depth below a root
+    /// that carries a non-directory component — so the rule cannot regress while
+    /// the count is being changed. The count itself is only observable on a
+    /// Windows runner, which is where the original failure was found.
+    #[test]
+    fn the_skip_counts_directories_not_components() {
+        // A root carrying a component that is not a directory on Windows, the
+        // shape a drive root has. On Linux this is still a valid component
+        // sequence; it just does not exercise the Prefix arm.
+        let root = Path::new("/").join("C:").join("ws");
+        // A file below the root is accepted.
+        assert!(
+            below_root_is_undotted(&root.join("sub").join("ok.md"), &root),
+            "a file below the root must be accepted"
+        );
+        // A dotted directory below the root still prunes, at every depth.
+        for rel in [
+            vec![".hidden", "ok.md"],
+            vec!["sub", ".hidden", "ok.md"],
+            vec!["sub", "deep", ".hidden", "ok.md"],
+        ] {
+            let mut p = root.clone();
+            for seg in &rel {
+                p = p.join(seg);
+            }
+            assert!(
+                !below_root_is_undotted(&p, &root),
+                "{rel:?} must prune, a dotted directory below the root"
+            );
+        }
+        // A dotted *ancestor* of the root is not a reason to skip.
+        let ancestor = root.join("..").join("ws").join("sub").join("ok.md");
+        assert!(
+            below_root_is_undotted(&ancestor, &root),
+            "a dotted ancestor of the root must not prune"
+        );
     }
 
     #[test]

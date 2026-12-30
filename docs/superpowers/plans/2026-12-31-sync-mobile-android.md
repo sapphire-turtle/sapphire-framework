@@ -33,7 +33,7 @@
 ### Task 1: The phone's server restarts in place
 
 **Files:**
-- Modify: `crates/sapphire-framework-gui/src/mobile/{mod.rs,android.rs}`
+- Modify: `crates/sapphire-framework-server/src/{lib.rs,command.rs,error.rs}` (Step 1), `crates/sapphire-framework-gui/src/mobile/{mod.rs,android.rs}`
 - Test: `crates/sapphire-framework-gui/tests/in_process_restart.rs` (its own binary: the carrier is per process)
 
 **Interfaces:**
@@ -43,7 +43,7 @@
   - `pub async fn start_services(server: PhoneServer)`
   - `run_android(android_app, options: MobileOptions, server: PhoneServer, create) -> !`
 
-- [ ] **Step 1: Confirm the baseline.** `cargo ndk -t x86_64 check -p sapphire-framework --no-default-features --features mobile,explorer,redb-store` ends without errors. Fix what it reports first, as its own commit.
+- [ ] **Step 1: Make `main` compile for the phones again**, as its own commit. On 2026-12-31 `cargo ndk -t x86_64 check -p sapphire-framework --no-default-features --features mobile,explorer,redb-store` fails in `sapphire-framework-server`: `src/lib.rs`, `src/command.rs` and `src/error.rs` use `ServiceSpec`, `Environment`, `ServiceCommand`, `SystemManager` and `Error` of `corundum-framework-service`, which leaves them out on Android and iOS. Leave out what is built on them there too, under the same `cfg(not(any(target_os = "ios", target_os = "android")))`: the `service` command, `AppServer`'s service spec and `Error::Service`. Desktop builds keep their API. Crates after the server were not reached; fix what they report the same way. Expected: the check passes, and `cargo test -p sapphire-framework-server` still does. Task 7's CI job keeps it so.
 - [ ] **Step 2: Write the failing test** `a_restart_brings_the_phones_server_back_with_its_workspace`: set the directories as `in_process.rs` does, `start_services(PhoneServer::new(&CTX, (), build))` where `build` adds to an `AtomicUsize` and mounts `lone_runtime`; a `FrameworkClient` sends `WorkspaceInit { sync: true }`, then `Command::Restart`. Assert: the outcome is `Ok`, the count reaches 2, the server is up again, and `current.root` is the same workspace.
 - [ ] **Step 3: Run it**: `cargo test -p sapphire-framework-gui --features mobile --test in_process_restart`. Expected: does not compile (`PhoneServer` missing).
 - [ ] **Step 4: Implement.** `start_services` sets the in-process carrier, calls `ctx.init(AppKind::Server)`, and spawns `serve_restarting(ctx, owner, |s| build(s).signals(false))`; an error is logged as today. `run_android` still calls `prepare_dirs` before it.

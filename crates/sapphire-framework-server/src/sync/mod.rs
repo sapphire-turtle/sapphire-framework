@@ -1732,21 +1732,47 @@ mod tests {
         assert_eq!(f.runtime.workspace_id(&f.root).await, None);
     }
 
+    /// The #488 race, made deterministic. `enable` spawns a first dial that scans the
+    /// devices ledger and then opens sessions, and awaits neither, so a test that rewrites
+    /// the ledger right after an `enable` can read a half-written directory. `settle_dials`
+    /// drains that dial before the rewrite, so the interleaving is fixed rather than hoped
+    /// for; what is left to assert is the behaviour the rewritten ledger must produce.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_ledger_without_this_device_is_not_joined_by_enabling() {
+    async fn a_ledger_without_this_device_refuses_to_enable_and_writes_no_record() {
         let f = fixture().await;
         let id = f.runtime.enable(&f.root).await.unwrap();
+        // Establish the pre-state: the first enable did record this device.
+        assert!(f.runtime.this_device(id).is_some());
+        // The first dial is running: it scans, then sessions, and neither is awaited by
+        // `enable`. Settle it so the rewrite below cannot straddle it.
+        f.runtime.settle_dials().await;
         f.runtime.disable(&f.root).await.unwrap();
-        // Another device's ledger: this one is not in it.
+
         let dir = node::devices_dir(&CTX, &f.root);
+        let ledger = || sapphire_registry::Devices::open(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        sapphire_registry::Devices::open(&dir)
-            .unwrap()
+        let mut devices = ledger();
+        devices
             .add("someone-else", Some("node-else".to_owned()), None)
             .unwrap();
+        // Another device's ledger: this one is not in it.
+        let reread = ledger();
+        assert_eq!(reread.entries().len(), 1);
+        assert!(reread.by_node_id("node-me").is_none());
+
         let err = f.runtime.enable(&f.root).await.unwrap_err();
         assert!(matches!(err, Error::NotAMember(_)), "{err:?}");
         assert_eq!(f.runtime.this_device(id), None);
+        let after = ledger();
+        assert_eq!(
+            after.entries().len(),
+            1,
+            "a refused enable must not add this device to the ledger"
+        );
+        assert!(
+            after.by_node_id("node-me").is_none(),
+            "a refused enable must not write this device's record"
+        );
     }
 
     /// The scratch tree, the environment pointed at it, and a workspace root in it.

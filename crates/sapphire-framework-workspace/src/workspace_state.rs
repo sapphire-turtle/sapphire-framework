@@ -839,10 +839,12 @@ impl WorkspaceState {
         sync_workspace(&self.workspace, self.retrieve_db(), self.track_db())
     }
 
-    /// Run a mtime/size-based incremental retrieve cache refresh.
+    /// Run a mtime/size-based incremental retrieve cache refresh — the
+    /// counterpart of [`sync_full`](Self::sync_full).
     ///
     /// Only re-indexes files whose recorded mtime or size has changed since
-    /// the last run.
+    /// the last run; unchanged files are left alone. Like [`sync_full`](Self::sync_full),
+    /// it still sweeps the DB of paths that vanished from disk.
     /// Does **not** perform any git sync.
     ///
     /// This is the incremental counterpart of [`sync_full`](Self::sync_full),

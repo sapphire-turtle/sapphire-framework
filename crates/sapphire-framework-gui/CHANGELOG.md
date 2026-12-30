@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.32.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-gui-v0.31.0...sapphire-framework-gui-v0.32.0) - 2026-12-25
+
+### Fixed
+
+- *(gui)* PackageState::Failed is a struct variant in corundum 0.13.3
+- *(gui)* final review for #337 — ws_tag after tab resolution, sent-workspace error routing
+- *(gui)* review round 3 for #337 — the outcome clears the sent workspace's secrets
+- *(gui)* review round 2 for #337 — per-workspace secret ids, dirty-dot test
+- *(gui)* review round 1 for #337 — sent workspace, per-ws widget ids, error clearing
+- *(gui)* a workspace draft follows its workspace ([#337](https://github.com/sapphire-turtle/sapphire-framework/pull/337))
+
+### Other
+
+- *(deps)* bump the cargo group across 1 directory with 13 updates
+- Merge pull request #463 from sapphire-turtle/release-plz/2026-12-06T04-26-57Z
+- *(gui)* drop duplicated comment and test cruft from #337 cleanup
+- *(gui)* draw the B frame in the #337 secret-clear test
+
 ## [0.31.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-gui-v0.30.1...sapphire-framework-gui-v0.31.0) - 2026-12-09
 
 ### Added

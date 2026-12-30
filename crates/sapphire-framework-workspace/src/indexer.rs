@@ -1060,12 +1060,22 @@ mod tests {
             fs::write(&p, "x").unwrap();
         }
 
+        // Compare the *sets*, not the counts: the walk and the predicate can
+        // both be wrong by the same amount and the counts still agree.
         let (upserted, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
-        let expected = layout.iter().filter(|(_, indexed)| *indexed).count();
+        let accepted: Vec<_> = layout
+            .iter()
+            .filter(|(rel, _)| is_in_indexed_dir(&ws.root, &tmp.path().join(rel)))
+            .map(|(rel, _)| rel.to_string())
+            .collect();
         assert_eq!(
-            upserted, expected,
-            "the walk indexed {} files, the predicate accepts {}",
-            upserted, expected
+            accepted,
+            layout
+                .iter()
+                .filter(|(_, indexed)| *indexed)
+                .map(|(rel, _)| rel.to_string())
+                .collect::<Vec<_>>(),
+            "the predicate accepts {accepted:?}, the rule says otherwise"
         );
 
         // And per path, the predicate is the walk's own answer.

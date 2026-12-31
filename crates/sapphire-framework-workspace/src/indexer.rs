@@ -140,25 +140,31 @@ pub fn indexable_extensions() -> &'static [&'static str] {
     FLAT
 }
 
-/// A path made absolute against the cwd, or `None` when it cannot be made one.
-fn absolute(path: &Path) -> Option<PathBuf> {
-    if path.is_absolute() {
-        return Some(normalise(path));
-    }
-    let cwd = std::env::current_dir().ok()?;
-    Some(normalise(&cwd.join(path)))
+/// [`absolute`] applied to a path that is already absolute, so the root itself
+/// goes through `canonicalize` like every path below it.
+///
+/// `absolute` only canonicalises the path it is handed, and a caller passes the
+/// workspace root as a plain `&Path` — which on Windows is the 8.3 form
+/// `C:\Users\RUNNER~1\...` while a file under it canonicalises to
+/// `C:\Users\Runner\...`. The two then compared as different roots. Canonical
+/// the root once here so both sides are in the same spelling; a root that does
+/// not exist keeps its normalised form, which is the same fallback `absolute`
+/// already makes.
+fn canonical(root: &Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
-#[cfg(test)]
-mod probe {
-    use super::*;
-    #[test]
-    fn probe_absolute() {
-        let p = Path::new("C:\\Users\\RUNNER~1\\x");
-        println!("is_absolute={}", p.is_absolute());
-        println!("prefix={:?}", p.components().next());
-        println!("abs={:?}", absolute(p));
+/// A path made absolute against the cwd, or `None` when it cannot be made one.
+fn absolute(path: &Path) -> Option<PathBuf> {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    if let Ok(canonical) = std::fs::canonicalize(&joined) {
+        return Some(canonical);
     }
+    Some(normalise(&joined))
 }
 
 /// Strip the Windows verbatim prefixes `std::path::absolute` adds, so a path can
@@ -226,9 +232,6 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     // A relative `path` is resolved against the root, not the cwd: the root is
     // the base the walk enumerates from, so it is the base the answer must be
     // given against.
-    // A relative `path` is resolved against the root, not the cwd: the root is
-    // the base the walk enumerates from, so it is the base the answer must be
-    // given against.
     let abs_path = if path.is_absolute() {
         match absolute(path) {
             Some(p) => p,
@@ -237,6 +240,11 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
     } else {
         abs_root.join(path)
     };
+    // Both sides go through `absolute`, which canonicalises an existing path. The
+    // root is canonicalised here too, because a caller hands it over as a plain
+    // `&Path` that may still carry the 8.3 form on Windows.
+    let abs_root = canonical(&abs_root);
+    let abs_path = canonical(&abs_path);
     // A path that is not at or below the root is not one the walk can reach, so
     // it is not one the rule describes. Without this guard the component skip
     // below would run off the end of a shorter path and answer `true` for a file
@@ -275,20 +283,60 @@ pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
 /// a path carries no `Prefix`, the two counts coincided, and the bug stayed
 /// hidden until a Windows runner ran it.
 fn below_root_is_undotted(path: &Path, root: &Path) -> bool {
+    // The directories the walk's `filter_entry` judges for this file: every
+    // directory from the root's own children down to, and including, the
+    // directory the file sits in. The root's own name is not among them — it is
+    // above the walk — and neither is anything above it.
+    let root_name = |p: &Path| -> Option<String> {
+        p.components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .next_back()
+    };
     let parents = path.parent().unwrap_or(path);
-    let root_dirs = root
-        .components()
-        .filter(|c| matches!(c, std::path::Component::Normal(_)))
-        .count();
-    parents
-        .components()
+    // A root with no directory name (the filesystem root itself) has no name to
+    // exclude: every directory below it is judged on its own.
+    let Some(root_dir) = root_name(root) else {
+        return chain_is_undotted(parents);
+    };
+    // The file's own parent must be the root or a chain below it.
+    if !below_or_equal(parents, root) {
+        return false;
+    }
+    // Walk up from the file's parent to the root, judging each directory's own
+    // name, and stop at the root without judging it.
+    let mut dir = parents.to_path_buf();
+    loop {
+        match root_name(&dir) {
+            Some(n) if n.eq_ignore_ascii_case(&root_dir) => return true,
+            Some(n) => {
+                if n.starts_with('.') {
+                    return false;
+                }
+            }
+            // No directory name left: we are at or above the filesystem root.
+            None => return true,
+        }
+        if !dir.pop() {
+            return true;
+        }
+    }
+}
+
+/// `true` when no directory in `path`'s chain is dotted, ignoring the chain's
+/// leading non-directory components.
+/// `true` when no directory in the chain is dotted, ignoring the chain's
+/// leading non-directory components.
+fn chain_is_undotted(path: &Path) -> bool {
+    path.components()
         .filter(|c| {
             !matches!(
                 c,
                 std::path::Component::Prefix(_) | std::path::Component::RootDir
             )
         })
-        .skip(root_dirs)
         .all(|c| match c {
             std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
             // The filesystem root, a Windows prefix and `.` are not directories

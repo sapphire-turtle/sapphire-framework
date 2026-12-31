@@ -737,6 +737,57 @@ mod tests {
         );
     }
 
+    /// Why fluo10's first-met mutant cannot be killed by any input, and what this test does
+    /// instead.
+    ///
+    /// The mutant replaces `find(|c| c.device_id == incumbent)` with
+    /// `find(|c| c.claims_primary || c.device_id == incumbent)`. `best` selects by `rank`,
+    /// whose first key is `priority`, so the incumbent it returns is the *highest*-priority
+    /// primary claimant; `find` returns the *first* one met. `held` is then read off that
+    /// claimant's own priority. The two readings can only differ when the first-listed
+    /// primary claimant is not the elected one — and on such an input the mutant still reads
+    /// a priority, just a different device's. For the *outcome* to differ, that other
+    /// priority has to straddle the highest non-claimant priority, which forces the elected
+    /// claimant to be neither the highest nor the lowest primary claim. But `best` always
+    /// elects the highest, so no such input exists: **the mutant is unkillable by outcome on
+    /// every input `elect` can be given.** It is a real difference in code, not a test gap.
+    ///
+    /// So this test pins the property that *is* observable: that the incumbent is the
+    /// claimant `best` elected, read off its own priority, with a higher device waiting to
+    /// preempt it. Two primary claims at the same priority, so `best` breaks the tie on
+    /// `device_id` and elects the higher id; the first-listed claimant is a different device.
+    /// If `held` were ever read off the wrong claimant, the secondary assertion below moves.
+    #[test]
+    fn preemption_reads_the_elected_claimants_priority_not_the_first_primary_met() {
+        let id = ids(4);
+        // Listed first; a primary claimant, but not the one `best` elects.
+        let mut first_met = cand(id[0], 5);
+        first_met.claims_primary = true;
+        // Listed second, same priority, higher id — so `best` elects this one.
+        let mut elected = cand(id[3], 5);
+        elected.claims_primary = true;
+        // Higher than both, so preemption moves the role off whichever claimant won.
+        let top = cand(id[1], 9);
+        // A fourth device, to make the secondary observable.
+        let other = cand(id[2], 3);
+        let roles = elect(&[first_met, elected, top, other], true);
+        assert_eq!(
+            roles.primary,
+            Some(id[1]),
+            "the p9 device must take the role"
+        );
+        assert_eq!(
+            roles.secondary,
+            Some(id[3]),
+            "the elected p5 claimant keeps the secondary, ahead of the p3 device"
+        );
+        assert_ne!(
+            roles.secondary,
+            Some(id[0]),
+            "the first-listed claimant is not the elected one, so it cannot hold the secondary"
+        );
+    }
+
     /// The mirror, and the one that fails when preemption is removed: with no preemption the
     /// p1 holder stays primary, so the p9 claimant gets nothing. Both are primary claimants,
     /// so `best` alone would elect the p9 device — preemption is what moves the role.

@@ -12,13 +12,13 @@
 
 ## Global Constraints
 
-- Work in the worktree `../sapphire-framework-mobile`, branch `feat/sync-mobile`. Stage by path.
+- Work on branch `feat/sync-mobile`, in a checkout of its own. Stage by path.
 - `sync/` crates take no normal or build dependency on a `sapphire-framework-*` crate but the facade.
 - Android id `org.sapphire_turtle.sapphire_sync`; library `sapphire_sync_mobile`; minSdk 26, compile/targetSdk 36; ABIs `arm64-v8a`, `x86_64`.
 - New crates are `publish = false`; no version of any crate is bumped.
 - Each user-visible string is in both `en` and `ja`.
 - User-visible changes get an entry under `## [Unreleased]` in the root `CHANGELOG.md`.
-- Android commands need `ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.2.13676358`; Gradle also `JAVA_HOME=~/.local/jdk` and `ANDROID_HOME=~/Android/Sdk`.
+- Android commands need `ANDROID_NDK_HOME` set to `<Android SDK>/ndk/28.2.13676358`; Gradle also `JAVA_HOME` (a JDK 17) and `ANDROID_HOME` (the SDK). The host needs cargo-ndk, SDK platform 36, the Rust targets `aarch64-linux-android` and `x86_64-linux-android`, and for Task 6 the emulator.
 
 ## Review Focus
 
@@ -121,8 +121,8 @@
 **Files:**
 - Modify: whatever a finding needs, with a test where the framework is at fault; `sync/mobile/README.md` (what was verified)
 
-- [ ] **Step 1: Start** the AVD `corundum` (API 36), install the APK, open it. Expected: Files and Settings at the bottom; logcat has the renderer's line and no error.
-- [ ] **Step 2: Join.** Run this branch's `sapphire-sync` on the PC with its data, config, cache and runtime directories in the scratchpad, so the user's own setup is not touched. `workspace init --sync`, `device invite`, and paste the ticket on the phone. Expected: the PC's files appear in Files.
+- [ ] **Step 1: Start** an x86_64 AVD of API 36 (the plan was written with the `default` system image, without Play services), install the APK, open it. Expected: Files and Settings at the bottom; logcat has the renderer's line and no error.
+- [ ] **Step 2: Join.** Run this branch's `sapphire-sync` on the PC with its data, config, cache and runtime directories in a temporary directory, so the user's own setup is not touched. `workspace init --sync`, `device invite`, and paste the ticket on the phone. Expected: the PC's files appear in Files.
 - [ ] **Step 3: Sync both ways.** A file made on the PC appears on the phone; a rename on the phone appears on the PC; undo on the phone reverts it.
 - [ ] **Step 4: Review Focus 1, 4 and 5.** Home for three minutes, edit on the PC, return: the edit arrives without a restart. Turn the screen with the join form half filled: the text stays. Change `net.discovery` and restart from Settings: the server comes back and syncs.
 - [ ] **Step 5: Read every screen at phone width**, with a screenshot of each: nothing is cut off or out of reach. Fix what is.

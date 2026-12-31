@@ -16,7 +16,6 @@ members = [
     "crates/sapphire-framework-server",
     "crates/sapphire-framework-mcp",
     "crates/sapphire-framework-frontmatter",
-    "crates/sapphire-framework-service",
     "crates/sapphire-framework-update",
     "crates/sapphire-framework-retrieve",
     "crates/sapphire-framework-workspace",
@@ -52,7 +51,6 @@ default-members = [
     "crates/sapphire-framework-server",
     "crates/sapphire-framework-mcp",
     "crates/sapphire-framework-frontmatter",
-    "crates/sapphire-framework-service",
     "crates/sapphire-framework-update",
     "crates/sapphire-framework-retrieve",
     "crates/sapphire-framework-workspace",
@@ -64,7 +62,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.31.0"
+version = "0.32.0"
 description = "Local-first, file-based workspace framework made for human-agent collaboration - indexing, search and sync over plain-text files"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sapphire-turtle/sapphire-framework"
@@ -103,12 +101,15 @@ corundum-framework-fs = "0.13.3"
 getrandom = "0.4"
 async-trait = "0.1"
 axum = "0.8"
-# Held, not upgraded: metrics-exporter-prometheus 0.19 needs metrics 0.25, and the two must
-# share one registry or /metrics loses every gauge and every process_* metric. Move both together.
+# Three that must share one registry, so they move together or not at all.
+# metrics-exporter-prometheus 0.19 needs metrics 0.25, but metrics-process 2.4 depends on
+# metrics ^0.24: on 0.25 the process collector registers its gauges with a recorder nobody
+# installed and /metrics silently loses every process_ metric, which is what
+# tests/metrics.rs asserts on Linux. metrics-process has no release built against 0.25, so
+# the pair stays at 0.24 until one appears. Rendering only: the route is mounted on the
+# server's own axum listener, so no hyper server and no push gateway.
 metrics = "0.24.6"
-# Rendering only: the route is mounted on the server's own axum listener, so no hyper
-# server and no push gateway.
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false } # held with metrics above
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 metrics-process = "2.4"
 base64 = "0.23"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

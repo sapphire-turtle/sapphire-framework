@@ -123,6 +123,7 @@ impl Devices {
     /// sync layer's own bookkeeping can sit alongside the records.
     pub fn open(dir: &Path) -> Result<Devices> {
         let mut entries = Vec::new();
+        let mut unreadable: Vec<Error> = Vec::new();
         match std::fs::read_dir(dir) {
             Ok(rd) => {
                 for entry in rd {
@@ -132,12 +133,16 @@ impl Devices {
                     let Some(stem) = name.strip_suffix(".toml") else {
                         continue;
                     };
-                    let id: GrainId = stem.parse().map_err(|_| {
-                        Error::File(format!(
-                            "{}: the file name is not a grain-id",
-                            entry.path().display()
-                        ))
-                    })?;
+                    // A file whose stem is not a grain-id is not a record at all, so it
+                    // is skipped like any other non-record file. `write_atomic` publishes
+                    // by renaming `<id>.toml.tmp.<pid>.<n>` over `<id>.toml`, so a write
+                    // that failed between create and rename leaves such a file behind;
+                    // reading the directory back must not turn that into a ledger no host
+                    // can open. The name is checked again below, where a *record* that is
+                    // misnamed is still an error.
+                    let Ok(id) = stem.parse::<GrainId>() else {
+                        continue;
+                    };
                     // The id decodes aliases and uppercase, so a hand-written record
                     // can spell its id in a way that differs from the canonical name
                     // `file_name` would write. Admitting it would let the next
@@ -148,23 +153,74 @@ impl Devices {
                             entry.path().display()
                         )));
                     }
-                    let text = std::fs::read_to_string(entry.path())?;
-                    let raw: RawDevice = toml::from_str(&text)
-                        .map_err(|e| Error::File(format!("{}: {e}", entry.path().display())))?;
-                    entries.push(Device {
-                        id,
-                        name: raw.name,
-                        node_id: raw.node_id,
-                        description: raw.description,
-                        priority: raw.priority.unwrap_or(DEFAULT_PRIORITY),
-                        created_at: raw.created_at.unwrap_or_else(Timestamp::now),
-                        retired_at: raw.retired_at,
+                    // A record that will not read is a real fault, and it is reported as
+                    // one — but collected, and reported after the whole directory has been
+                    // walked, rather than by aborting on the first bad file. A ledger with
+                    // one damaged record should name every damaged record, not hide the
+                    // rest of the ledger behind the first one it tripped over.
+                    //
+                    // The read failure keeps its `io::Error` kind: "this record cannot be
+                    // read" (permissions, a vanished file, a directory in its place) and
+                    // "this record is corrupt" are different faults, and a caller that
+                    // collapsed both into one string cannot act on either. The path is
+                    // carried alongside the io::Error, because naming the record is what
+                    // #491 fixed and must not be lost again. A parse failure stays
+                    // `Error::File`.
+                    let path = entry.path();
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| Error::Io(at_path(&path, e)));
+                    let raw = text.and_then(|text| {
+                        toml::from_str::<RawDevice>(&text)
+                            .map_err(|e| Error::File(format!("{}: {e}", path.display())))
                     });
+                    match raw {
+                        Ok(raw) => entries.push(Device {
+                            id,
+                            name: raw.name,
+                            node_id: raw.node_id,
+                            description: raw.description,
+                            priority: raw.priority.unwrap_or(DEFAULT_PRIORITY),
+                            created_at: raw.created_at.unwrap_or_else(Timestamp::now),
+                            retired_at: raw.retired_at,
+                        }),
+                        Err(e) => unreadable.push(e),
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::Io(e)),
         }
+        if !unreadable.is_empty() {
+            let mut messages: Vec<String> = unreadable.iter().map(|e| e.to_string()).collect();
+            messages.sort();
+            let noun = if messages.len() == 1 {
+                "record"
+            } else {
+                "records"
+            };
+            let summary = format!(
+                "{} {noun} could not be read: {}",
+                messages.len(),
+                messages.join("; ")
+            );
+            // The summary must not undo the distinction the walk just made. When every
+            // damaged record failed to *read*, the ledger's own fault is an io one, and
+            // it is reported as `Error::Io` so a caller can still ask its kind; a
+            // summary that also holds a corrupt record is a file error, and stays one.
+            return Err(
+                match unreadable.iter().position(|e| !matches!(e, Error::Io(_))) {
+                    None => {
+                        let kind = match &unreadable[0] {
+                            Error::Io(e) => e.kind(),
+                            _ => std::io::ErrorKind::Other,
+                        };
+                        Error::Io(std::io::Error::new(kind, summary))
+                    }
+                    Some(_) => Error::File(summary),
+                },
+            );
+        }
+
         // A stable order, so listings and tests do not depend on directory iteration.
         entries.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -427,6 +483,16 @@ impl Devices {
             Err(e) => Err(Error::Io(e)),
         }
     }
+}
+
+/// An `io::Error` that says which record it happened on.
+///
+/// `Error::Io` carries the bare `io::Error`, whose message is "Permission denied (os
+/// error 13)" — true, and about no particular file. Wrapping it in a path keeps the
+/// `io::Error` (and its kind) as the *source* of the error, so `e.kind()` and
+/// `e.get_ref()` still work, while the displayed message still names the record.
+fn at_path(path: &Path, e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
 fn first_duplicate_name(entries: &[Device]) -> Option<String> {
@@ -1027,14 +1093,25 @@ mod directory_tests {
     }
 
     #[test]
-    fn a_file_whose_name_is_not_a_grain_id_is_refused() {
+    fn a_file_whose_name_is_not_a_grain_id_is_skipped_not_fatal() {
+        // This used to refuse the whole ledger. It is not a record — it can never be
+        // one, since a record's file is named by its id — so refusing the ledger buys
+        // nothing and costs the ability to open it at all. `write_atomic` leaves files
+        // of exactly this shape behind when a write fails before its rename.
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("devices");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("not-an-id!.toml"), "name = \"x\"\n").unwrap();
+        let laptop = {
+            let mut devices = Devices::open(&dir).unwrap();
+            devices.add("laptop", None, None).unwrap()
+        };
 
-        let err = Devices::open(&dir).unwrap_err();
-        assert!(err.to_string().contains("not-an-id!"), "{err}");
+        // The unreadable file did not stop the ledger opening, and the real record
+        // was written beside it and reloads.
+        let reloaded = Devices::open(&dir).unwrap();
+        assert_eq!(reloaded.entries().len(), 1);
+        assert_eq!(reloaded.entries()[0].id, laptop.id);
     }
 
     #[test]
@@ -1072,6 +1149,155 @@ mod directory_tests {
         assert!(
             !text.contains("id = "),
             "the id must not be a field:\n{text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod open_robustness_tests {
+    // Only the unix-gated tests below reach for `Error::source`, so the import goes
+    // with them: leaving it at the module head makes it unused on windows, where
+    // `-D unused_imports` then fails the build.
+    #[cfg(unix)]
+    use std::error::Error as _;
+
+    use super::tests::tmp;
+    use super::*;
+
+    #[test]
+    fn a_stale_temp_file_does_not_refuse_the_ledger() {
+        // write_atomic publishes by renaming `<id>.toml.tmp.<pid>.<n>` over the record.
+        // A write that failed between the create and the rename leaves that file behind,
+        // and it must not turn into a ledger no host can open.
+        let (_d, path) = tmp();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("abcdefg.toml"), "name = \"laptop\"\n").unwrap();
+        std::fs::write(path.join("abcdefg.toml.tmp.4242.0"), "name = \"half\"\n").unwrap();
+
+        let devices = Devices::open(&path).unwrap();
+
+        assert_eq!(devices.entries().len(), 1);
+        assert_eq!(devices.entries()[0].name, "laptop");
+    }
+
+    #[test]
+    fn every_unreadable_record_is_named() {
+        // Two damaged records: the error must name both, not just the first one the
+        // walk tripped over.
+        let (_d, path) = tmp();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("abcdefg.toml"), "name = 42\n").unwrap();
+        std::fs::write(path.join("h1jkmn0.toml"), "name = \"ok\"\nbroken = [\n").unwrap();
+
+        let err = Devices::open(&path).unwrap_err();
+        let text = err.to_string();
+
+        assert!(
+            text.contains("abcdefg.toml"),
+            "first record unnamed: {text}"
+        );
+        assert!(
+            text.contains("h1jkmn0.toml"),
+            "second record unnamed: {text}"
+        );
+        assert!(text.contains("2 record"), "the count is wrong: {text}");
+    }
+
+    #[test]
+    fn one_damaged_record_still_stops_the_ledger_from_being_used() {
+        // Collecting is about the *message*, not about silently accepting a damaged
+        // ledger: a good record beside a bad one must not make the ledger look healthy.
+        let (_d, path) = tmp();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("abcdefg.toml"), "name = \"laptop\"\n").unwrap();
+        std::fs::write(path.join("h1jkmn0.toml"), "name = 42\n").unwrap();
+
+        assert!(Devices::open(&path).is_err());
+    }
+    // Both of the tests below make a record unreadable with a mode bit, and that
+    // mechanism is unix-only: `PermissionsExt` and `Permissions::from_mode` do not
+    // exist on windows, so the test module would not compile there at all. On windows
+    // a chmod carries no meaning for ACLs, so there is no portable way to say "this
+    // file cannot be read" and the pair stays unix-only rather than being rewritten
+    // into something that proves less.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_record_is_reported_as_an_io_error() {
+        // "I cannot read this" is not "this is corrupt": a permissions failure must
+        // keep the io::Error kind, or a caller cannot tell the two apart.
+        let (_d, path) = tmp();
+        std::fs::create_dir_all(&path).unwrap();
+        let record = path.join("abcdefg.toml");
+        std::fs::write(&record, "name = \"laptop\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let err = Devices::open(&path).unwrap_err();
+
+        assert!(
+            matches!(err, Error::Io(_)),
+            "an unreadable record lost its io kind: {err:?}"
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains("abcdefg.toml"),
+            "the record's path is missing from the message: {text}"
+        );
+        let source = err
+            .source()
+            .and_then(|e| e.downcast_ref::<std::io::Error>())
+            .map(|e| e.kind());
+        assert_eq!(
+            source,
+            Some(std::io::ErrorKind::PermissionDenied),
+            "the underlying io::Error is not reachable from the reported error"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_corrupt_record_beside_an_unreadable_one_is_a_file_error() {
+        // The summary is one error for the whole ledger. It must not promote an io
+        // fault into a file one, nor let a corrupt record's fault be reported as io:
+        // a mix is reported the way the corrupt record is.
+        let (_d, path) = tmp();
+        std::fs::create_dir_all(&path).unwrap();
+        let unreadable = path.join("abcdefg.toml");
+        std::fs::write(&unreadable, "name = \"laptop\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::write(path.join("h1jkmn0.toml"), "name = 42\n").unwrap();
+
+        let err = Devices::open(&path).unwrap_err();
+
+        assert!(
+            matches!(err, Error::File(_)),
+            "a mixed ledger was reported as {err:?}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("2 records"), "the count is wrong: {text}");
+        assert!(text.contains("abcdefg.toml"), "unnamed: {text}");
+        assert!(text.contains("h1jkmn0.toml"), "unnamed: {text}");
+    }
+
+    #[test]
+    fn an_unparseable_record_is_reported_as_a_file_error() {
+        // The other half of the same distinction: a record that reads fine but is
+        // not valid TOML is a corrupt record, and stays `Error::File`.
+        let (_d, path) = tmp();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("abcdefg.toml"), "name = 42\n").unwrap();
+
+        let err = Devices::open(&path).unwrap_err();
+
+        assert!(
+            matches!(err, Error::File(_)),
+            "an unparseable record was not reported as a file error: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("abcdefg.toml"),
+            "the record's path is missing from the message: {}",
+            err
         );
     }
 }

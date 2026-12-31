@@ -48,8 +48,12 @@ let ctx = AppContext::new("my-app");
 let ws = Workspace::from_root(ctx, Path::new("/path/to/workspace"))?;
 let state = WorkspaceState::open(ws)?;
 
-// Incrementally sync all Markdown / JSON / JSONL files into the retrieve DB.
-let (upserted, removed) = state.sync()?;
+// Re-index every indexable file in the workspace, regardless of mtime. The set of
+// extensions is the indexer's own list — `is_indexable_path` in `indexer.rs`: the
+// markdown family, JSONL, TOML and images — not a fixed set of three. For the
+// incremental refresh that re-indexes only files whose mtime or size changed,
+// use `state.sync_retrieve()`.
+let (upserted, removed) = state.sync_full()?;
 println!("{upserted} upserted, {removed} removed");
 ```
 

@@ -47,8 +47,14 @@ explorer = [
 mobile = [
     "eframe",
     "corundum-framework-gui/android",
+    "corundum-framework-gui/qr-scan",
     "dep:sapphire-framework-server",
 ]
+# The join form's "Scan the invite" button and the platform calls behind it, off by default
+# as corundum-framework-gui's is: on Android it needs the app's play-services-code-scanner
+# dependency, and on iOS its camera permission. `mobile` turns it on; a desktop build of the
+# views offers no button, however it is set.
+qr-scan = ["corundum-framework-gui/qr-scan"]
 
 [dependencies]
 sapphire-backend = { package = "sapphire-framework-backend", version = "0.32.0", path = "../sapphire-framework-backend", default-features = false }

@@ -5,7 +5,7 @@ pub mod model;
 
 mod api_keys;
 pub(crate) mod appearance;
-mod banner;
+pub mod banner;
 pub(crate) mod config;
 mod devices;
 mod embedding;

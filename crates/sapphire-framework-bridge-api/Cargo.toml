@@ -16,7 +16,7 @@ cli = ["dep:clap", "dep:rpassword"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
-rpassword = { version = "7", optional = true }
+rpassword = { version = "8", optional = true }
 base64.workspace = true
 grain-id.workspace = true
 serde.workspace = true

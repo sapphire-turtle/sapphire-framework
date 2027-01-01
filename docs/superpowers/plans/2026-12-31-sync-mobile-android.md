@@ -43,7 +43,7 @@
   - `pub async fn start_services(server: PhoneServer)`
   - `run_android(android_app, options: MobileOptions, server: PhoneServer, create) -> !`
 
-- [ ] **Step 1: Make `main` compile for the phones again**, as its own commit. On 2026-12-31 `cargo ndk -t x86_64 check -p sapphire-framework --no-default-features --features mobile,explorer,redb-store` fails in `sapphire-framework-server`: `src/lib.rs`, `src/command.rs` and `src/error.rs` use `ServiceSpec`, `Environment`, `ServiceCommand`, `SystemManager` and `Error` of `corundum-framework-service`, which leaves them out on Android and iOS. Leave out what is built on them there too, under the same `cfg(not(any(target_os = "ios", target_os = "android")))`: the `service` command, `AppServer`'s service spec and `Error::Service`. Desktop builds keep their API. Crates after the server were not reached; fix what they report the same way. Expected: the check passes, and `cargo test -p sapphire-framework-server` still does. Task 7's CI job keeps it so.
+- [ ] **Step 1: Make `main` compile for the phones again**, as its own commit. On 2026-12-31 `cargo ndk -t x86_64 check -p sapphire-framework --no-default-features --features mobile,explorer,redb-store` fails in `sapphire-framework-server`: `src/lib.rs`, `src/command.rs` and `src/error.rs` use `ServiceSpec`, `Environment`, `ServiceCommand`, `SystemManager` and `Error` of `corundum-framework-service`, which leaves them out on Android and iOS. Leave out what is built on them there too, under the same `cfg(not(any(target_os = "ios", target_os = "android")))`: the `service` command, `AppServer::service_spec()` and `Error::Service`. `app_service_spec(app_name, version)` is **not** gated — it is a pure `ServiceSpec` literal with no dependency on the gated types, and its three desktop callers (`sync/desktop/src/package.rs:33`, and the same line in journal's, ledger's and tally's `desktop/src/package.rs`) keep it on every target. That is the whole of the API change: `AppServer::service_spec()` disappears from a phone build, so it is recorded as breaking in Step 6 alongside `BuildServer`. Desktop builds keep their API in full. Crates after the server were not reached; fix what they report the same way. Expected: the check passes, and `cargo test -p sapphire-framework-server` still does. Task 7's CI job keeps it so.
 - [ ] **Step 2: Write the failing test** `a_restart_brings_the_phones_server_back_with_its_workspace`: set the directories as `in_process.rs` does, `start_services(PhoneServer::new(&CTX, (), build))` where `build` adds to an `AtomicUsize` and mounts `lone_runtime`; a `FrameworkClient` sends `WorkspaceInit { sync: true }`, then `Command::Restart`. Assert: the outcome is `Ok`, the count reaches 2, the server is up again, and `current.root` is the same workspace.
 - [ ] **Step 3: Run it**: `cargo test -p sapphire-framework-gui --features mobile --test in_process_restart`. Expected: does not compile (`PhoneServer` missing).
 - [ ] **Step 4: Implement.** `start_services` sets the in-process carrier, calls `ctx.init(AppKind::Server)`, and spawns `serve_restarting(ctx, owner, |s| build(s).signals(false))`; an error is logged as today. `run_android` still calls `prepare_dirs` before it.
@@ -53,10 +53,11 @@
 ### Task 2: Join by scanning the invite
 
 **Files:**
-- Modify: `crates/sapphire-framework-gui/Cargo.toml` (`mobile` adds `corundum-framework-gui/qr-scan`), `src/platform/mod.rs`, `src/views/workspaces.rs`, `locales/{en,ja}/sapphire.ftl`
+- Modify: `crates/sapphire-framework-gui/Cargo.toml` (`mobile` adds `corundum-framework-gui/qr-scan`), `crates/sapphire-framework/Cargo.toml` (`mobile` adds `sapphire-framework-gui/qr-scan` — see Interfaces), `src/platform/mod.rs`, `src/views/workspaces.rs`, `locales/{en,ja}/sapphire.ftl`
 
 **Interfaces:**
 - Produces: `platform::{qr_scanner_available, scan_qr}` re-exported under `feature = "mobile"`; `JoinDialog::scanned(&mut self, read: Option<String>)` (private).
+- Feature wiring: the gui's `mobile` gains `corundum-framework-gui/qr-scan`, and the **facade's** `mobile` (`crates/sapphire-framework/Cargo.toml:44`) gains `sapphire-framework-gui/qr-scan` as well. Without the second half a `sync/mobile` built on the facade alone gets no `qr-scan` and `platform::scan_qr` does not exist for it — and `cargo check -p sapphire-sync-desktop` cannot catch that, because the desktop never enables `mobile`.
 - Strings: `sapphire-join-scan` = "Scan QR code" / "QRコードを読み取る"; `sapphire-join-not-invite` = "That QR code is not an invite." / "招待のQRコードではありません。"
 
 - [ ] **Step 1: Write the failing tests** in `workspaces.rs`:
@@ -64,8 +65,8 @@
   - `a_code_that_is_no_invite_keeps_the_ticket_and_says_so`: ticket `"sapphire:abc"`, `scanned(Some("https://example.org".into()))` → ticket unchanged, `error == Some(Message::new("sapphire-join-not-invite"))`.
   - `a_closed_scanner_changes_nothing`: `scanned(None)` → ticket and error unchanged.
 - [ ] **Step 2: Run** `cargo test -p sapphire-framework-gui --features mobile scan`. Expected: FAIL, no `scanned`.
-- [ ] **Step 3: Implement.** An invite is what starts with `sapphire:` after trimming. The button sits beside Paste, shown only when `qr_scanner_available()`; the form keeps the `Pending` and polls it each frame.
-- [ ] **Step 4: Run the crate's tests with `--features mobile` and without.** Expected: PASS (the string check covers `ja`).
+- [ ] **Step 3: Implement.** An invite is what starts with `sapphire:` after trimming. The button sits beside Paste, shown only when `qr_scanner_available()`; the form keeps the `Pending` and polls it each frame. The field is typed `Option<corundum_framework_gui::platform::Pending<String>>`, which `platform` must re-export alongside the twelve corundum items it already re-exports (`platform/mod.rs:14-17`); `JoinDialog::ui` takes `&mut egui::Ui`, so the type has to be reachable through this crate's own `platform` module.
+- [ ] **Step 4: Run the crate's tests with `--features mobile` and without.** Expected: PASS. Add `sapphire_ftl_strings_exist_in_both_languages` in the gui crate for this task's two new keys (`sapphire-join-scan`, `sapphire-join-not-invite`) and Task 3's, since nothing else checks the framework's own `sapphire.ftl` for en/ja parity — Task 4's new test covers `sync-files` only.
 - [ ] **Step 5: Changelog (Added) and commit.**
 
 ### Task 3: No service to install on a phone
@@ -75,7 +76,7 @@
 
 **Interfaces:**
 - Produces: `platform::service_available() -> bool` (false when `app_storage()` is set, true otherwise); the banner takes the answer as a parameter of its inner function so that both are testable.
-- String: `sapphire-banner-phone-server` = "Sync has stopped. Close the app and open it again." / "同期が停止しています。アプリを閉じて開き直してください。"
+- String: `sapphire-banner-phone-server` = "Sync has stopped. It will restart on its own; if it does not, close the app and open it again." / "同期が停止しました。自動的に再起動しますが、それでも回復しない場合はアプリを閉じて開き直してください。" — the string names the in-process restart that `PhoneServer` + `serve_restarting` (Task 1, Review Focus 5) already performs, so it does not contradict Review Focus 1 or Task 6 Step 4, and it offers the relaunch only as what is left when that has failed.
 
 - [ ] **Step 1: Write the failing test** `a_phone_is_not_offered_a_service`: with the server `Absent`, the banner drawn for a phone has the new string and no start button; for a desktop it has the button as before. Use the crate's `test_support`.
 - [ ] **Step 2: Run it.** Expected: FAIL.
@@ -85,12 +86,12 @@
 ### Task 4: One app for the desktop and the phone
 
 **Files:**
-- Create: `sync/crates/sapphire-sync-ui/{Cargo.toml,src/lib.rs}`; move `sync/desktop/locales/` and `sync/desktop/assets/icons/` there
-- Modify: `sync/desktop/{Cargo.toml,src/main.rs}`, `Cargo.toml` (members), `sync/crates/sapphire-sync-server/{src/lib.rs,tests/releases.rs}`
+- Create: `sync/crates/sapphire-sync-ui/{Cargo.toml,src/lib.rs}` — `src/lib.rs` is where `identity` lives, since Task 4 produces it and Task 5 Step 1 consumes it; move `sync/desktop/locales/` and `sync/desktop/assets/icons/` there
+- Modify: `sync/desktop/{Cargo.toml,src/main.rs}`, `Cargo.toml` (members), `sync/crates/sapphire-sync-server/{src/lib.rs (build_serve:88, build_oneshot:72),tests/releases.rs}`
 
 **Interfaces:**
 - Produces: `sapphire_sync_ui::{App, identity}`: `pub const fn identity(version: &'static str) -> AppIdentity`; `App::new(setup: AppSetup<'_>, app: AppIdentity) -> App` implementing `eframe::App`. Its feature `package` keeps `with_package_about` for the desktop's package.
-- Produces: `sapphire_sync_server::Edition::Mobile`; `Edition::releases(self) -> Option<ReleaseSource>`, `None` for `Mobile`. `build_serve` and `build_oneshot` name a source only when there is one.
+- Produces: `sapphire_sync_server::Edition::Mobile`; `Edition::releases(self) -> Option<ReleaseSource>`, `None` for `Mobile`. `build_serve` and `build_oneshot` — both in `src/lib.rs`, and in the Files list above — name a source only when there is one, so the spec's "names a source only when there is one" holds and a phone build cannot look for a desktop release.
 
 - [ ] **Step 1: Write the failing test** `the_phone_edition_has_no_release_to_install`: `Edition::Mobile.releases().is_none()`; adjust the existing test to unwrap for the other two. Run `cargo test -p sapphire-sync-server --test releases`. Expected: FAIL.
 - [ ] **Step 2: Implement the edition.** Expected: PASS.
@@ -110,7 +111,7 @@
 - Produces: `sapphire_sync_mobile::{options() -> MobileOptions, server() -> PhoneServer, create(AppSetup<'_>) -> Box<dyn eframe::App>}`, which iOS's entry will use; `android_main` under `cfg(target_os = "android")`.
 
 - [ ] **Step 1: Write the crate** (`crate-type = ["cdylib", "rlib"]`; iOS adds its staticlib in its own PR; facade features `mobile`, `explorer`, `redb-store`), with the test `the_phone_serves_the_sync_app`: `options()` and `server()` build on a desktop, and `identity`'s name is `sapphire-sync`.
-- [ ] **Step 2: Write the Gradle project** after corundum-framework's `demo/android` (same plugin and library versions, `play-services-code-scanner:16.1.0` and its `barcode_ui` meta-data included), with these differences: the ids above; the activity is `com.google.androidgamesdk.GameActivity` itself (no picker results to forward, so no Java); `android:allowBackup="false"`, as the device's key is in there; permissions `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`; `configChanges` also has `navigation|fontScale`; `windowSoftInputMode="adjustResize"`.
+- [ ] **Step 2: Write the Gradle project** after corundum-framework's `demo/android` (same plugin and library versions, `play-services-code-scanner:16.1.0` and its `barcode_ui` meta-data included, and `androidx.appcompat:appcompat:1.7.1` — the demo's theme is `Theme.AppCompat.DayNight.NoActionBar`, which needs it, at `demo/android/app/build.gradle.kts:33`), with these differences: the ids above; the activity is `com.google.androidgamesdk.GameActivity` itself (no picker results to forward, so no Java); `android:allowBackup="false"`, as the device's key is in there; permissions `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`; `configChanges` also has `navigation|fontScale`; `windowSoftInputMode="adjustResize"`.
 - [ ] **Step 3: `build-rust.sh`** as the demo's, with platform 26; it deletes any `.so` but `libsapphire_sync_mobile.so` from jniLibs, since cargo-ndk copies every cdylib in the graph.
 - [ ] **Step 4: Icons**: the mark of `sync/docs/icon.svg`, scaled into the middle 66 of 108 units for the foreground; the background colour is `icon-macos.svg`'s tile. `build.rs` calls `corundum_framework_build::android_app_icons`.
 - [ ] **Step 5: Build**: `ABIS=x86_64 sync/mobile/android/build-rust.sh --release`, then `gradle -p sync/mobile/android assembleDebug` with Gradle 8.14.3. Expected: `app/build/outputs/apk/debug/app-debug.apk`.

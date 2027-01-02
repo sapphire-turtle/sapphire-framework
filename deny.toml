@@ -62,8 +62,7 @@ ignore = [
     { id = "RUSTSEC-2026-0368", reason = "zip 8's ZipArchive::extract follows symlink targets outside the destination. Same path and reason as RUSTSEC-2026-0367: candle never calls extract." },
     { id = "RUSTSEC-2026-0369", reason = "zip 8's extract applies permissions through symlinks. Same path and reason as RUSTSEC-2026-0367: candle never calls extract." },
     { id = "RUSTSEC-2026-0429", reason = "zip 8's extract sizes a symlink-target buffer from the declared ZIP64 size. Same path and reason as RUSTSEC-2026-0367: candle never calls extract." },
-    # Vulnerability: local attack vector, availability only, and no upgrade this tree can take yet.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 stops reading the connection on an unknown message header field, cutting the program off the bus (local, availability only; patched in 6.9.0). Reached via eframe > egui-winit > accesskit_winit > accesskit_unix, which pins zbus ^5.19. Drop when accesskit_unix moves to zbus 6 (corundum-framework #192)." },
+    { id = "RUSTSEC-2026-0724", reason = "zbus <= 5.19.0 stops reading the connection on an unknown message header field, cutting the program off the bus (local attack vector, availability only; patched in zbus 6.9.0, which this tree cannot take yet). Reached via eframe > egui-winit > accesskit_winit > accesskit_unix, which pins zbus ^5.19. Drop when accesskit_unix moves to zbus 6 (corundum-framework #192)." },
 ]
 
 [licenses]

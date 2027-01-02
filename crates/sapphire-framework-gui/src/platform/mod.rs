@@ -16,6 +16,16 @@ pub use corundum_framework_gui::platform::{
     file_manager_available, file_picker_available, folder_picker_available, needs_paste_button,
     open_in_file_manager, pick_folder, window_insets,
 };
+// The scanner the join form offers on a phone, and the request it answers through.
+#[cfg(feature = "qr-scan")]
+pub use corundum_framework_gui::platform::{Pending, qr_scanner_available, scan_qr};
+
+/// Can [`qr_scanner_available`] open a scanner here? False without the `qr-scan` feature,
+/// and on a desktop with it: corundum's own check, which the views may ask unconditionally.
+#[cfg(not(feature = "qr-scan"))]
+pub fn qr_scanner_available() -> bool {
+    false
+}
 
 /// Where this app keeps its workspaces, when the platform gives it no folder dialog. Set
 /// once by the mobile host; `None` on a desktop.

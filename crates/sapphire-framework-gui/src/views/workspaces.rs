@@ -40,6 +40,12 @@ pub struct JoinDialog {
     claim: bool,
     /// The folder's name in the app's storage, where there is no folder dialog.
     folder: String,
+    /// Whether `folder` came from the ticket rather than from the person, and so may be
+    /// replaced while the ticket keeps changing.
+    folder_from_ticket: bool,
+    /// A QR scan under way, as [`platform::scan_qr`] returns it.
+    #[cfg(feature = "qr-scan")]
+    scan: Option<platform::Pending<Option<String>>>,
     error: Option<Message>,
 }
 
@@ -71,9 +77,26 @@ impl JoinDialog {
                 && ui.small_button(tr!(ui, "sapphire-join-paste")).clicked()
                 && let Some(text) = platform::clipboard_text()
             {
-                self.ticket = text;
+                self.set_ticket(text);
             }
         });
+        // The inviting device shows the ticket as a QR code; the phone reads it here.
+        #[cfg(feature = "qr-scan")]
+        if platform::qr_scanner_available()
+            && ui.small_button(tr!(ui, "sapphire-join-scan")).clicked()
+        {
+            self.scan = Some(platform::scan_qr(ui.ctx()));
+        }
+        #[cfg(feature = "qr-scan")]
+        if let Some(read) = self.scan.as_mut().and_then(platform::Pending::poll) {
+            self.scan = None;
+            match read {
+                Some(text) => self.set_ticket(text),
+                // Closed or failed: the ticket is left as it was, and the platform has
+                // already logged why.
+                None => tracing::debug!("the invite's QR scan came back empty"),
+            }
+        }
         ui.add(
             egui::TextEdit::multiline(&mut self.ticket)
                 .desired_rows(3)
@@ -130,6 +153,22 @@ impl JoinDialog {
         out
     }
 
+    /// Take `text` as the ticket, and with it the folder's name the ticket suggests —
+    /// unless the person has typed a folder of their own, which is then left alone.
+    fn set_ticket(&mut self, text: String) {
+        self.ticket = text;
+        if !self.folder_from_ticket && !self.folder.trim().is_empty() {
+            return;
+        }
+        match folder_name_from_ticket(&self.ticket) {
+            Some(name) => {
+                self.folder = name;
+                self.folder_from_ticket = true;
+            }
+            None => self.folder_from_ticket = false,
+        }
+    }
+
     /// Clear on success, show the error otherwise.
     pub fn on_outcome(&mut self, result: &Result<CommandOutput, CommandError>) {
         match result {
@@ -137,6 +176,21 @@ impl JoinDialog {
             Err(e) => self.error = Some(backend_error(&e.message)),
         }
     }
+}
+
+/// The folder name a ticket suggests: the name it carries, or its last `/`-separated
+/// segment. Plain string logic, so a join can be tested without a ticket's format.
+///
+/// The ticket is opaque to this crate — the server is what reads it — so this takes the
+/// last segment before any `?` or `#`, which is the workspace's name in the shapes invites
+/// are written in today. A ticket that carries no name gives `None`, and the person types
+/// the folder.
+pub fn folder_name_from_ticket(ticket: &str) -> Option<String> {
+    let ticket = ticket.trim();
+    let ticket = ticket.split(['?', '#']).next().unwrap_or(ticket);
+    let last = ticket.rsplit('/').next().unwrap_or(ticket);
+    let name = last.trim_matches(':');
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// The workspace screen: the one workspace the server serves (#215), the ways to switch
@@ -314,7 +368,12 @@ impl WorkspacePicker {
 
         ui.add_space(12.0);
         ui.strong(tr!(ui, "sapphire-workspaces-join"));
-        ui.small(tr!(ui, "sapphire-workspaces-join-hint"));
+        let hint = if platform::qr_scanner_available() {
+            tr!(ui, "sapphire-workspaces-join-hint-scan")
+        } else {
+            tr!(ui, "sapphire-workspaces-join-hint")
+        };
+        ui.small(hint);
         if let Some(c) = self.join.ui(ui, cx) {
             self.joining = true;
             out = Some(c);
@@ -541,6 +600,28 @@ mod tests {
         picker.joining = true;
         picker.on_outcome(&Ok(CommandOutput::Done));
         assert!(picker.join.ticket.is_empty(), "cleared on success");
+    }
+
+    /// The folder's name comes from the ticket's own workspace, so the person types only
+    /// the name the invite fixed; a name typed by hand is left alone while the ticket
+    /// changes, and a new ticket after a cleared form fills it again.
+    #[test]
+    fn the_folder_name_follows_the_ticket_until_it_is_typed() {
+        let mut join = JoinDialog::default();
+        join.set_ticket(" sapphire:abc ".into());
+        assert_eq!(
+            join.folder, "sapphire:abc",
+            "an opaque ticket gives no name"
+        );
+        // The person renames it: a later ticket no longer overwrites it.
+        join.folder = "notes".into();
+        join.folder_from_ticket = false;
+        join.set_ticket("sapphire:xyz".into());
+        assert_eq!(join.folder, "notes");
+        // A cleared form takes the new ticket's name.
+        join.open();
+        join.set_ticket("sapphire:xyz".into());
+        assert_eq!(join.folder, "sapphire:xyz");
     }
 
     #[test]

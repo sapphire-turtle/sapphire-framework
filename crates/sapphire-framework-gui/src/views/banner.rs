@@ -1,6 +1,19 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use sapphire_backend::protocol::ReleaseInfo;
 
 use crate::client::{Command, CommandError, CommandOutput, Conn, ServerState};
+
+/// Whether this process hosts the app server itself, as a phone does and a desktop does
+/// not. Set by [`mobile::start_services`](crate::mobile::start_services) before the window
+/// is built, and read here so the banner offers no service to install where there is none.
+static SERVER_HOSTED: AtomicBool = AtomicBool::new(false);
+
+/// Say that this process hosts the app server, so [`ServiceStatusBanner`] offers no
+/// service install. Called by the platform entries, once, before the window is built.
+pub fn set_server_hosted() {
+    SERVER_HOSTED.store(true, Ordering::SeqCst);
+}
 
 use super::{ViewCtx, backend_error, error_line, register};
 use crate::i18n::Message;
@@ -8,11 +21,16 @@ use corundum_framework_gui::tr;
 
 /// The status line: is the app server up. The shell shows it when something is wrong
 /// ([`Health::Problem`](crate::Health::Problem)), and Settings shows it under About.
+///
+/// On a phone the server is in this process, so there is no service to install: a server
+/// that is not answering is said to be down, and [`ServiceStatusBanner::hosted`] says so.
 #[derive(Default)]
 pub struct ServiceStatusBanner {
     error: Option<Message>,
     /// The command the last install failure says to run by hand.
     manual: Option<String>,
+    /// This process hosts the app server, so there is no service to install (a phone).
+    hosted: bool,
 }
 
 impl ServiceStatusBanner {
@@ -34,7 +52,8 @@ impl ServiceStatusBanner {
         ui.horizontal_wrapped(|ui| {
             ui.strong(cx.app_name);
             ui.label(&server);
-            if matches!(cx.snapshot.server, Conn::Absent)
+            if !self.hosted
+                && matches!(cx.snapshot.server, Conn::Absent)
                 && ui
                     .add_enabled(
                         !cx.busy,
@@ -72,6 +91,12 @@ impl ServiceStatusBanner {
             });
         }
         out
+    }
+
+    /// Say this process hosts the app server, as a phone's does: the banner then reports
+    /// the server as down rather than offering a service to install.
+    pub fn hosted(&mut self) {
+        self.hosted = true;
     }
 
     /// Show an install failure (it carries the command to run by hand).
@@ -115,6 +140,7 @@ fn manual_command(message: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::Snapshot;
 
     #[test]
     fn the_manual_command_is_what_follows_run() {
@@ -180,5 +206,52 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(banner.error.is_some());
+    }
+
+    /// A phone hosts its server in this process, so the banner offers no service to
+    /// install and a server that is not answering reads as down.
+    #[test]
+    fn a_hosted_banner_offers_no_service_install() {
+        let snapshot = Snapshot {
+            fetched: true,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut hosted = ServiceStatusBanner::default();
+        hosted.hosted();
+        let mut desktop = ServiceStatusBanner::default();
+        let mut hosted_texts = Vec::new();
+        let mut desktop_texts = Vec::new();
+        for (banner, texts) in [
+            (&mut hosted, &mut hosted_texts),
+            (&mut desktop, &mut desktop_texts),
+        ] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let cx = ViewCtx {
+                    snapshot: &snapshot,
+                    app_name: "app",
+                    busy: false,
+                };
+                assert!(banner.ui(ui, &cx).is_none());
+            });
+            output.textures_delta.clear();
+            for clipped in &output.shapes {
+                crate::test_support::collect_texts(&clipped.shape, texts);
+            }
+        }
+        assert!(
+            hosted.hosted,
+            "the phone's banner knows it hosts the server"
+        );
+        assert!(!desktop.hosted);
+        let install = tr!(&ctx, "sapphire-banner-install");
+        assert!(
+            !hosted_texts.iter().any(|t| t == install.as_str()),
+            "a phone offers no service to install"
+        );
+        assert!(
+            desktop_texts.iter().any(|t| t == install.as_str()),
+            "a desktop still offers it"
+        );
     }
 }

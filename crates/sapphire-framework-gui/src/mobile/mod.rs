@@ -115,13 +115,16 @@ pub fn prepare_dirs(base: &Path, app_name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Start the app server inside this process, on the current runtime.
+/// Start the app server inside this process, on the current runtime, and say so to the
+/// views: the carrier is switched to in-process first, so it binds no socket, and a window
+/// built afterwards knows there is no service to install ([`ServiceStatusBanner::hosted`]).
 ///
-/// The carrier is switched to in-process first, so it binds no socket. A failure is logged,
-/// not returned: the window still opens, and Settings shows that the server is missing —
-/// which is where a person looks.
+/// A failure is logged, not returned: the window still opens, and the status banner says the
+/// server is down — which is where a person looks.
 pub async fn start_services(build: BuildServer) {
     sapphire_ipc::set_carrier(Carrier::InProcess);
+    crate::views::banner::set_server_hosted();
+
     match build() {
         Ok(server) => {
             tokio::spawn(async move {

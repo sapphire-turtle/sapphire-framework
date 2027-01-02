@@ -68,7 +68,7 @@ pub(crate) fn render_in(
     texts
 }
 
-fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+pub(crate) fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
         egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_texts(s, out)),

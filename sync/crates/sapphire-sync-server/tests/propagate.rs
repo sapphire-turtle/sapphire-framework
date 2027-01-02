@@ -51,9 +51,14 @@ async fn pair_and_propagate() {
 
     // 3. A deletion on A is a deletion on B.
     std::fs::remove_file(a.ws.join("note.md")).unwrap();
-    common::poll_until(
+    // The deletion is the slowest of the four: it propagates as an absence, so there is
+    // nothing to see until the peer has processed it. It gets the longer deadline and the
+    // peer report, so a failure here says whether the pair was still connected (#483).
+    common::poll_until_with_peers(
         || (!a.ws.join("note.md").exists() && !b.ws.join("note.md").exists()).then_some(()),
         "the deletion made on host a never arrived on host b",
+        std::time::Duration::from_secs(30),
+        &[&a, &b],
     )
     .await;
 

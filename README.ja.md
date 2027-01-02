@@ -44,8 +44,11 @@ let ctx = AppContext::new("my-app");
 let ws = Workspace::from_root(ctx, Path::new("/path/to/workspace"))?;
 let state = WorkspaceState::open(ws)?;
 
-// すべてのMarkdown / JSON / JSONLファイルをretrieve DBへ増分的に同期。
-let (upserted, removed) = state.sync()?;
+// mtime を見ずに、ワークスペース内のインデックス対象ファイルを全て再インデックスする。
+// 対象拡張子は `indexer.rs` の `is_indexable_path`（markdown 系・JSONL・TOML・画像）が
+// 定義する。増分同期は `state.sync_retrieve()`（mtime またはサイズが変わった
+// ファイルだけを対象にする）を使う。
+let (upserted, removed) = state.sync_full()?;
 println!("{upserted} upserted, {removed} removed");
 ```
 

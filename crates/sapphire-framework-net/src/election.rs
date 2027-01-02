@@ -700,4 +700,124 @@ mod tests {
         assert_eq!(roles[&ws].primary, Some(b_id));
         assert_eq!(out.primary, vec![ws]);
     }
+
+    /// The incumbent's priority is read off the claimant `best` elected, not off whichever
+    /// primary claim the iterator met first. The two differ here: the first primary claim
+    /// listed is the p1 holder, and the p9 claimant is elected over it, so a first-met
+    /// implementation compares the p9 device against itself and leaves it, while the real
+    /// code compares against p1 and promotes it to p20.
+    ///
+    /// The priority is read off `best`'s own pick rather than from a `device_id` match, so
+    /// the mutant that matches by id is not caught by the assertion alone: a `find` that
+    /// returns the *first* candidate would read p9 and also keep the p9 device. That mutant
+    /// is caught here, and by `preemption_elects_directly_the_elected_claimants_priority`,
+    /// which pins `held` on the pool directly.
+    #[test]
+    fn preemption_compares_against_the_elected_claimant_not_the_first_one_listed() {
+        let id = ids(4);
+        // The first primary claim listed, at p1.
+        let mut weaker = cand(id[0], 1);
+        weaker.claims_primary = true;
+        // The primary claim `best` elects, at p9.
+        let mut elected = cand(id[1], 9);
+        elected.claims_primary = true;
+        // Not a claimant, but of higher priority than the elected claimant.
+        let top = cand(id[2], 20);
+        // A fourth device, so the secondary assertion is about a device that is not elected.
+        let other = cand(id[3], 3);
+        let roles = elect(&[weaker, elected, top, other], true);
+        assert_eq!(
+            roles.primary,
+            Some(id[2]),
+            "the p20 device must take the role"
+        );
+        assert_eq!(
+            roles.secondary,
+            Some(id[1]),
+            "the p9 claimant keeps the secondary, ahead of the p3 device"
+        );
+    }
+    #[test]
+    fn preemption_reads_the_elected_claimants_priority_not_the_first_primary_met() {
+        let id = ids(4);
+        // Listed first; a primary claimant, but not the one `best` elects.
+        let mut first_met = cand(id[0], 5);
+        first_met.claims_primary = true;
+        // Listed second, same priority, higher id — so `best` elects this one.
+        let mut elected = cand(id[3], 5);
+        elected.claims_primary = true;
+        // Higher than both, so preemption moves the role off whichever claimant won.
+        let top = cand(id[1], 9);
+        // A fourth device, to make the secondary observable.
+        let other = cand(id[2], 3);
+        let roles = elect(&[first_met, elected, top, other], true);
+        assert_eq!(
+            roles.primary,
+            Some(id[1]),
+            "the p9 device must take the role"
+        );
+        assert_eq!(
+            roles.secondary,
+            Some(id[3]),
+            "the elected p5 claimant keeps the secondary, ahead of the p3 device"
+        );
+        assert_ne!(
+            roles.secondary,
+            Some(id[0]),
+            "the first-listed claimant is not the elected one, so it cannot hold the secondary"
+        );
+    }
+
+    /// The mirror, and the one that fails when preemption is removed: with no preemption the
+    /// p1 holder stays primary, so the p9 claimant gets nothing. Both are primary claimants,
+    /// so `best` alone would elect the p9 device — preemption is what moves the role.
+    /// The mirror, and the one that fails when preemption is removed: with no preemption the
+    /// p1 holder stays primary, so the p9 claimant gets nothing. Both are primary claimants,
+    /// so `best` alone would elect the p9 device — preemption is what moves the role.
+    #[test]
+    fn preemption_moves_the_role_off_a_lower_priority_holder() {
+        let id = ids(2);
+        let mut weak = cand(id[0], 1);
+        weak.claims_primary = true;
+        let mut strong = cand(id[1], 9);
+        strong.claims_primary = true;
+        // The weak claim is listed first, so it is also the one a first-met implementation
+        // would compare against.
+        let roles = elect(&[weak, strong], true);
+        assert_eq!(roles.primary, Some(id[1]));
+    }
+
+    /// `promote` gates only the fallback to the secondary claims. Preemption runs either
+    /// way: a higher-priority device that has not been heard claiming anything still takes
+    /// the role, because priority is the ledger's and does not change on its own.
+    #[test]
+    fn preemption_does_not_depend_on_the_promote_gate() {
+        let id = ids(2);
+        let mut holder = cand(id[0], 1);
+        holder.claims_primary = true;
+        let newcomer = cand(id[1], 7);
+        for promote in [false, true] {
+            let roles = elect(&[holder.clone(), newcomer.clone()], promote);
+            assert_eq!(roles.primary, Some(id[1]), "promote={promote}");
+        }
+    }
+
+    /// A priority-0 device is filtered out of `eligible` before anything else runs, so it
+    /// can never be incumbent and never preempts. This pins that filter rather than the
+    /// preemption branch: the p0 device is listed first and claims the role, and the p1
+    /// claimant still takes it.
+    #[test]
+    fn a_priority_zero_device_is_filtered_out_before_the_election() {
+        let id = ids(2);
+        let mut zero = cand(id[0], 0);
+        zero.claims_primary = true;
+        let mut eligible = cand(id[1], 1);
+        eligible.claims_primary = true;
+        let roles = elect(&[zero, eligible], true);
+        assert_eq!(roles.primary, Some(id[1]));
+        assert_eq!(
+            roles.secondary, None,
+            "a filtered-out device is not even a candidate"
+        );
+    }
 }

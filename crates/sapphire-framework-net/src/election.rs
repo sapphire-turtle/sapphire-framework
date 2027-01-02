@@ -709,8 +709,9 @@ mod tests {
     ///
     /// The priority is read off `best`'s own pick rather than from a `device_id` match, so
     /// the mutant that matches by id is not caught by the assertion alone: a `find` that
-    /// returns the *first* candidate would read p9 and also keep the p9 device. The
-    /// `held` priority is therefore pinned directly.
+    /// returns the *first* candidate would read p9 and also keep the p9 device. That mutant
+    /// is caught here, and by `preemption_elects_directly_the_elected_claimants_priority`,
+    /// which pins `held` on the pool directly.
     #[test]
     fn preemption_compares_against_the_elected_claimant_not_the_first_one_listed() {
         let id = ids(4);
@@ -736,27 +737,6 @@ mod tests {
             "the p9 claimant keeps the secondary, ahead of the p3 device"
         );
     }
-
-    /// Why fluo10's first-met mutant cannot be killed by any input, and what this test does
-    /// instead.
-    ///
-    /// The mutant replaces `find(|c| c.device_id == incumbent)` with
-    /// `find(|c| c.claims_primary || c.device_id == incumbent)`. `best` selects by `rank`,
-    /// whose first key is `priority`, so the incumbent it returns is the *highest*-priority
-    /// primary claimant; `find` returns the *first* one met. `held` is then read off that
-    /// claimant's own priority. The two readings can only differ when the first-listed
-    /// primary claimant is not the elected one — and on such an input the mutant still reads
-    /// a priority, just a different device's. For the *outcome* to differ, that other
-    /// priority has to straddle the highest non-claimant priority, which forces the elected
-    /// claimant to be neither the highest nor the lowest primary claim. But `best` always
-    /// elects the highest, so no such input exists: **the mutant is unkillable by outcome on
-    /// every input `elect` can be given.** It is a real difference in code, not a test gap.
-    ///
-    /// So this test pins the property that *is* observable: that the incumbent is the
-    /// claimant `best` elected, read off its own priority, with a higher device waiting to
-    /// preempt it. Two primary claims at the same priority, so `best` breaks the tie on
-    /// `device_id` and elects the higher id; the first-listed claimant is a different device.
-    /// If `held` were ever read off the wrong claimant, the secondary assertion below moves.
     #[test]
     fn preemption_reads_the_elected_claimants_priority_not_the_first_primary_met() {
         let id = ids(4);
@@ -788,6 +768,9 @@ mod tests {
         );
     }
 
+    /// The mirror, and the one that fails when preemption is removed: with no preemption the
+    /// p1 holder stays primary, so the p9 claimant gets nothing. Both are primary claimants,
+    /// so `best` alone would elect the p9 device — preemption is what moves the role.
     /// The mirror, and the one that fails when preemption is removed: with no preemption the
     /// p1 holder stays primary, so the p9 claimant gets nothing. Both are primary claimants,
     /// so `best` alone would elect the p9 device — preemption is what moves the role.

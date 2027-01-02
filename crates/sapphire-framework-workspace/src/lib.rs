@@ -34,7 +34,8 @@ pub use context::{
 };
 pub use embed::{EmbedProvider, EmbedSource};
 pub use indexer::{
-    IndexHook, SyncReport, SyncWithHookError, path_to_doc_id, sync_workspace,
+    IndexHook, SyncReport, SyncWithHookError, indexable_extensions, is_image_path,
+    is_in_indexed_dir, is_indexable_path, path_to_doc_id, sync_workspace,
     sync_workspace_full_with_hook, sync_workspace_incremental, sync_workspace_with_hook,
 };
 pub use sapphire_bridge_api::EmbedModelInfo;

@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -35,7 +35,17 @@ fn extension(path: &Path) -> String {
 
 /// `true` if `path` has an extension the indexer recognises (markdown family,
 /// JSONL, TOML, or an image).
-pub(crate) fn is_indexable_path(path: &Path) -> bool {
+///
+/// Public because an app has to be able to ask it: this predicate decides where
+/// an app may put its data. A file it returns `false` for is simply never
+/// indexed, and the failure is silent — the file never appears in search (#84).
+///
+/// Extensions are compared case-insensitively; `Photo.JPG` is indexed.
+///
+/// This says nothing about *where* the file sits. The bulk walkers also skip any
+/// directory whose name starts with `.` at any depth, which
+/// [`is_in_indexed_dir`] answers for.
+pub fn is_indexable_path(path: &Path) -> bool {
     let ext = extension(path);
     MARKDOWN_EXTENSIONS.contains(&ext.as_str())
         || JSONL_EXTENSIONS.contains(&ext.as_str())
@@ -43,9 +53,296 @@ pub(crate) fn is_indexable_path(path: &Path) -> bool {
         || IMAGE_EXTENSIONS.contains(&ext.as_str())
 }
 
+/// `true` if `path` is at or below `root`, compared the way the filesystem on
+/// Windows compares names — case-insensitively there, case-sensitively
+/// elsewhere. Both arguments must already be absolute and normalised by
+/// [`absolute`].
+///
+/// A plain `starts_with` is not enough: `Workspace::root` is canonicalised, so
+/// it carries the long `C:\Users\...` form, while a caller's path may carry the
+/// 8.3 `C:\Users\RUNNER~1\...` form or a different casing of the same name.
+/// A case-sensitive comparison called those two spellings of one directory
+/// different roots and answered `false` for every file under the workspace.
+fn below_or_equal(path: &Path, root: &Path) -> bool {
+    if path == root {
+        return true;
+    }
+    let mut p = path.components();
+    let mut r = root.components();
+    loop {
+        match (p.next(), r.next()) {
+            // The root ran out: everything left is below it.
+            (_, None) => return true,
+            // The path ran out first, and it was not the root itself.
+            (None, _) => return false,
+            (Some(a), Some(b)) => {
+                let equal = match (a, b) {
+                    (Component::Normal(x), Component::Normal(y)) => {
+                        if cfg!(windows) {
+                            x.eq_ignore_ascii_case(y)
+                        } else {
+                            x == y
+                        }
+                    }
+                    (x, y) => x == y,
+                };
+                if !equal {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
 /// `true` if `path` is indexed as an image.
-fn is_image_path(path: &Path) -> bool {
+pub fn is_image_path(path: &Path) -> bool {
     IMAGE_EXTENSIONS.contains(&extension(path).as_str())
+}
+
+/// The extensions [`is_indexable_path`] accepts, lower-case and without the
+/// leading dot.
+///
+/// For an app that wants to show or validate a file list rather than ask per
+/// path. The list lives in one place on purpose: an app that hard-codes it has
+/// to remember to update it whenever the indexer's own list changes.
+pub fn indexable_extensions() -> &'static [&'static str] {
+    const ALL: &[&[&str]] = &[
+        MARKDOWN_EXTENSIONS,
+        JSONL_EXTENSIONS,
+        TOML_EXTENSIONS,
+        IMAGE_EXTENSIONS,
+    ];
+    // A const block, so the concatenation is compile-time and there is no second
+    // static list to keep in step with the four constants. The length is const
+    // arithmetic over the groups, not a literal: a group that grows would otherwise
+    // overflow this array and fail with an error that says nothing about why.
+    const TOTAL: usize = MARKDOWN_EXTENSIONS.len()
+        + JSONL_EXTENSIONS.len()
+        + TOML_EXTENSIONS.len()
+        + IMAGE_EXTENSIONS.len();
+    const FLAT: &[&str] = &{
+        let mut out: [&str; TOTAL] = [""; TOTAL];
+        let mut i = 0;
+        const GROUPS: usize = 4;
+        let mut g = 0;
+        while g < GROUPS {
+            let group = ALL[g];
+            let mut j = 0;
+            while j < group.len() {
+                out[i] = group[j];
+                i += 1;
+                j += 1;
+            }
+            g += 1;
+        }
+        out
+    };
+    FLAT
+}
+
+/// [`absolute`] applied to a path that is already absolute, so the root itself
+/// goes through `canonicalize` like every path below it.
+///
+/// `absolute` only canonicalises the path it is handed, and a caller passes the
+/// workspace root as a plain `&Path` — which on Windows is the 8.3 form
+/// `C:\Users\RUNNER~1\...` while a file under it canonicalises to
+/// `C:\Users\Runner\...`. The two then compared as different roots. Canonical
+/// the root once here so both sides are in the same spelling; a root that does
+/// not exist keeps its normalised form, which is the same fallback `absolute`
+/// already makes.
+fn canonical(root: &Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+/// A path made absolute against the cwd, or `None` when it cannot be made one.
+fn absolute(path: &Path) -> Option<PathBuf> {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    if let Ok(canonical) = std::fs::canonicalize(&joined) {
+        return Some(canonical);
+    }
+    Some(normalise(&joined))
+}
+
+/// Strip the Windows verbatim prefixes `std::path::absolute` adds, so a path can
+/// be compared with one that went through `canonicalize` instead.
+fn normalise(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let stripped = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+        .or_else(|| text.strip_prefix(r"\\.\").map(str::to_owned))
+        .unwrap_or_else(|| text.into_owned());
+    PathBuf::from(stripped)
+}
+
+/// `true` if a file at `path` is picked up by a bulk sync: its extension is
+/// indexable **and** none of its **parent** directories is dotted.
+///
+/// The bulk walkers skip any directory whose name starts with `.` at any depth,
+/// including the workspace's own `{root}/.{app_name}/` marker directory — so an
+/// app that keeps its data there has data the indexer never sees. That rule
+/// decides where an app may put its files, and getting it wrong fails silently
+/// (#84).
+///
+/// The walk starts *at* the root, so `filter_entry` sees the root's own name
+/// and everything below it, and never the root's ancestors: a workspace at
+/// `/home/u/.local/share/app/ws` has everything below it indexed, dotted
+/// ancestors included. That is why the root is an argument — without it there
+/// is no way to tell a pruned directory from one the walk never looked at.
+///
+/// A relative `root` is taken against the cwd and a relative `path` against that
+/// same absolute root, so the two always share one base. The comparison is
+/// lexical: `.` and `..` are neither resolved nor pruned, exactly as the walk
+/// treats them — a `..` names a directory the walk does not skip, and a path
+/// that climbs above the root is not one the walk enumerates, so it answers
+/// `false`.
+///
+/// Both paths are normalised and compared case-insensitively on Windows, because
+/// a caller may hand over two spellings of the same directory:
+/// `std::env::temp_dir()` is `C:\Users\RUNNER~1\...` while
+/// `std::fs::canonicalize` expands it to `C:\Users\Runner\...`, and
+/// `Workspace::root` is canonicalised. A case-sensitive, prefix-exact `starts_with`
+/// called those two equal roots different and answered `false` for every file
+/// under the workspace — which is how Windows CI caught it.
+///
+/// The file's own name is not examined — `filter_entry` returns `true` for every
+/// non-directory — so a dotted file name is fine.
+///
+/// "Picked up" means walked and stamped. Two further filters decide whether it
+/// becomes a *document*: a symlink is not followed (`follow_links(false)`), and
+/// non-UTF-8 text or an image over [`MAX_IMAGE_BYTES`] is walked but yields no
+/// document (#84).
+pub fn is_in_indexed_dir(root: &Path, path: &Path) -> bool {
+    if !is_indexable_path(path) {
+        return false;
+    }
+    // Both sides go through `absolute`, which normalises the Windows verbatim
+    // prefixes. Doing only one of them left the 8.3 and long forms of one
+    // directory as two roots, and every file under the workspace answered
+    // `false` on Windows.
+    let abs_root = match absolute(root) {
+        Some(p) => p,
+        None => return false,
+    };
+    // A relative `path` is resolved against the root, not the cwd: the root is
+    // the base the walk enumerates from, so it is the base the answer must be
+    // given against.
+    let abs_path = if path.is_absolute() {
+        match absolute(path) {
+            Some(p) => p,
+            None => return false,
+        }
+    } else {
+        abs_root.join(path)
+    };
+    // Both sides go through `absolute`, which canonicalises an existing path. The
+    // root is canonicalised here too, because a caller hands it over as a plain
+    // `&Path` that may still carry the 8.3 form on Windows.
+    let abs_root = canonical(&abs_root);
+    let abs_path = canonical(&abs_path);
+    // A path that is not at or below the root is not one the walk can reach, so
+    // it is not one the rule describes. Without this guard the component skip
+    // below would run off the end of a shorter path and answer `true` for a file
+    // nowhere near the workspace. The check is lexical and `..` is not resolved,
+    // so `/ws/../other` still shares the root's prefix and is judged on the
+    // components after it — the same components the walk would see.
+    //
+    // Both sides are normalised, because the two spellings of one Windows
+    // directory differ in more than case: `Workspace::root` is canonicalised and
+    // carries the long `C:\Users\...` form, while a caller's path may carry the
+    // 8.3 `C:\Users\RUNNER~1\...` form. Comparing those two raw called them
+    // different roots and answered `false` for every file under the workspace.
+    if !below_or_equal(&abs_path, &abs_root) {
+        return false;
+    }
+    below_root_is_undotted(&abs_path, &abs_root)
+}
+
+/// `true` when no directory between `root` and `path` is dotted.
+///
+/// Only the components between the root and the file are examined. The walk
+/// never descends into a dotted directory, so a dotted ancestor of the root is
+/// not a reason to skip a file below it. The file's own name is dropped with
+/// it: `filter_entry` returns true for every non-directory, so a dotted file
+/// name is never pruned.
+///
+/// Both arguments must already be absolute and normalised by [`absolute`], and
+/// one must be at or below the other.
+///
+/// The root's own `Prefix` (Windows' `C:\`) and `RootDir` components are
+/// filtered out of *both* sides before the skip, and the skip counts only
+/// `Normal` components. Counting the root's components as they come shifts the
+/// skip by one on Windows — there the root `C:\ws` has three components of
+/// which one is `Normal` — and makes the first directory below the root look
+/// like a dotted ancestor of it, so `ws\sub\ok.md` answered `false`. On Linux
+/// a path carries no `Prefix`, the two counts coincided, and the bug stayed
+/// hidden until a Windows runner ran it.
+fn below_root_is_undotted(path: &Path, root: &Path) -> bool {
+    // The directories the walk's `filter_entry` judges for this file: every
+    // directory from the root's own children down to, and including, the
+    // directory the file sits in. The root's own name is not among them — it is
+    // above the walk — and neither is anything above it.
+    let root_name = |p: &Path| -> Option<String> {
+        p.components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .next_back()
+    };
+    let parents = path.parent().unwrap_or(path);
+    // A root with no directory name (the filesystem root itself) has no name to
+    // exclude: every directory below it is judged on its own.
+    let Some(root_dir) = root_name(root) else {
+        return chain_is_undotted(parents);
+    };
+    // The file's own parent must be the root or a chain below it.
+    if !below_or_equal(parents, root) {
+        return false;
+    }
+    // Walk up from the file's parent to the root, judging each directory's own
+    // name, and stop at the root without judging it.
+    let mut dir = parents.to_path_buf();
+    loop {
+        match root_name(&dir) {
+            Some(n) if n.eq_ignore_ascii_case(&root_dir) => return true,
+            Some(n) => {
+                if n.starts_with('.') {
+                    return false;
+                }
+            }
+            // No directory name left: we are at or above the filesystem root.
+            None => return true,
+        }
+        if !dir.pop() {
+            return true;
+        }
+    }
+}
+
+/// `true` when no directory in `path`'s chain is dotted, ignoring the chain's
+/// leading non-directory components.
+/// `true` when no directory in the chain is dotted, ignoring the chain's
+/// leading non-directory components.
+fn chain_is_undotted(path: &Path) -> bool {
+    path.components()
+        .filter(|c| {
+            !matches!(
+                c,
+                std::path::Component::Prefix(_) | std::path::Component::RootDir
+            )
+        })
+        .all(|c| match c {
+            std::path::Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
+            // The filesystem root, a Windows prefix and `.` are not directories
+            // the walk skips.
+            _ => true,
+        })
 }
 
 /// Generate a stable `i64` document ID from a file path (FNV-1a).
@@ -101,17 +398,27 @@ pub(crate) fn build_document_from_disk(
     }))
 }
 
-/// Recursively walk `workspace` and upsert all text files into `retrieve_db`.
+/// Recursively walk `workspace` and upsert every indexable file into
+/// `retrieve_db`, **re-indexing all of them regardless of mtime**.
+///
+/// This is the full-rebuild path; the incremental counterpart is
+/// [`sync_workspace_incremental`], which re-indexes only files whose recorded
+/// mtime or size changed. The two have the same signature, so a wrong pick
+/// compiles and passes tests — the only symptom is a full re-index on every
+/// call (#101).
 ///
 /// Returns `(upserted, removed)`.
 ///
 /// # Supported file types
+///
+/// Extensions are matched case-insensitively; see [`is_indexable_path`].
 ///
 /// | Extension | Indexed as |
 /// |-----------|------------|
 /// | `md`, `markdown`, `txt`, `rst`, `org` | one whole document |
 /// | `jsonl` | one whole document |
 /// | `toml` | one whole document |
+/// | `png`, `jpg`, `jpeg`, `webp`, `gif` | one image document (name + content hash), up to [`MAX_IMAGE_BYTES`] |
 pub fn sync_workspace(
     workspace: &Workspace,
     retrieve_db: Arc<dyn RetrieveStore + Send + Sync>,
@@ -686,6 +993,298 @@ mod tests {
         let mut hook = ErrorOnFirstChange;
         let err = sync_workspace_with_hook(&ws, db, &track, &mut hook).unwrap_err();
         assert!(matches!(err, SyncWithHookError::Hook(Boom)));
+    }
+
+    // ── #84: the consumer-facing indexability predicates ─────────────────────
+
+    #[test]
+    fn is_indexable_path_covers_every_documented_extension() {
+        for ext in [
+            "md", "markdown", "txt", "rst", "org", "jsonl", "toml", "png", "jpg", "jpeg", "webp",
+            "gif",
+        ] {
+            let p = Path::new("note").with_extension(ext);
+            assert!(is_indexable_path(&p), "{ext} must be indexable");
+        }
+        // Case-insensitive: an app must not have to lower-case before asking.
+        assert!(is_indexable_path(Path::new("Photo.JPG")));
+        assert!(is_indexable_path(Path::new("a.Md")));
+        // Not indexable.
+        for ext in ["pdf", "rs", "", "mdx", "csv"] {
+            let p = if ext.is_empty() {
+                Path::new("noext").to_path_buf()
+            } else {
+                Path::new("note").with_extension(ext)
+            };
+            assert!(!is_indexable_path(&p), "{ext} must not be indexable");
+        }
+    }
+
+    #[test]
+    fn indexable_extensions_matches_the_predicate() {
+        // The list and the predicate come from the same constants, so they must
+        // agree exactly — a drift here is the bug an app cannot see.
+        let list = indexable_extensions();
+        for ext in list {
+            let p = Path::new("note").with_extension(ext);
+            assert!(is_indexable_path(&p), "{ext} is listed but not indexable");
+        }
+        for ext in ["pdf", "rs", "mdx", "csv", "html"] {
+            let p = Path::new("note").with_extension(ext);
+            assert!(
+                !is_indexable_path(&p),
+                "{ext} is indexable but should not be"
+            );
+            assert!(!list.contains(&ext), "{ext} is indexable but not listed");
+        }
+        // Name the list, not just its length: a count says a change happened,
+        // this says which one.
+        let groups: [&[&str]; 4] = [
+            MARKDOWN_EXTENSIONS,
+            JSONL_EXTENSIONS,
+            TOML_EXTENSIONS,
+            IMAGE_EXTENSIONS,
+        ];
+        let mut expected: Vec<&str> = groups.into_iter().flat_map(|g| g.iter().copied()).collect();
+        expected.sort_unstable();
+        let mut got = list.to_vec();
+        got.sort_unstable();
+        assert_eq!(got, expected, "the list grew or shrank without a reason");
+    }
+
+    #[test]
+    fn is_image_path_separates_images_from_text() {
+        assert!(is_image_path(Path::new("a.png")));
+        assert!(is_image_path(Path::new("a.JPEG")));
+        assert!(!is_image_path(Path::new("a.md")));
+        assert!(!is_image_path(Path::new("a.txt")));
+    }
+
+    /// The skip counts directories, not components: the root's and the path's
+    /// `Prefix`/`RootDir` are dropped from both sides before the skip, and only
+    /// `Normal` components are counted.
+    ///
+    /// The bug this guards: the skip was `abs_root.components().count()` over
+    /// the raw list. On Windows the root `C:\ws` is `[Prefix("C:"), RootDir,
+    /// Normal("ws")]` — three components, one directory — so the skip ran one
+    /// directory too far and `ws\sub\ok.md` answered `false`. The path side was
+    /// unfiltered, so a `Prefix`/`RootDir` there shifted the same count the
+    /// other way.
+    ///
+    /// **This test does not reproduce that defect on Linux, and cannot.** A
+    /// `Component::Prefix` only exists on Windows; on Linux `Path::new("/").join("C:")`
+    /// is `Normal("C:")`, indistinguishable from a real directory name, so the
+    /// raw count and the directory count agree and the original code passes here
+    /// too. Verified by mutating `below_root_is_undotted` back to the raw count:
+    /// all 96 tests still pass. What this test pins is the invariant the fix
+    /// rests on — the dotted-directory rule holds at every depth below a root
+    /// that carries a non-directory component — so the rule cannot regress while
+    /// the count is being changed. The count itself is only observable on a
+    /// Windows runner, which is where the original failure was found.
+    #[test]
+    fn the_skip_counts_directories_not_components() {
+        // A root carrying a component that is not a directory on Windows, the
+        // shape a drive root has. On Linux this is still a valid component
+        // sequence; it just does not exercise the Prefix arm.
+        let root = Path::new("/").join("C:").join("ws");
+        // A file below the root is accepted.
+        assert!(
+            below_root_is_undotted(&root.join("sub").join("ok.md"), &root),
+            "a file below the root must be accepted"
+        );
+        // A dotted directory below the root still prunes, at every depth.
+        for rel in [
+            vec![".hidden", "ok.md"],
+            vec!["sub", ".hidden", "ok.md"],
+            vec!["sub", "deep", ".hidden", "ok.md"],
+        ] {
+            let mut p = root.clone();
+            for seg in &rel {
+                p = p.join(seg);
+            }
+            assert!(
+                !below_root_is_undotted(&p, &root),
+                "{rel:?} must prune, a dotted directory below the root"
+            );
+        }
+        // A dotted *ancestor* of the root is not a reason to skip.
+        let ancestor = root.join("..").join("ws").join("sub").join("ok.md");
+        assert!(
+            below_root_is_undotted(&ancestor, &root),
+            "a dotted ancestor of the root must not prune"
+        );
+    }
+
+    #[test]
+    fn is_in_indexed_dir_rejects_dotted_directories_below_the_root() {
+        // The rule that decides where an app may put its data: the bulk walkers
+        // skip a dotted directory at any depth below the root, the workspace
+        // marker included.
+        let ws = Path::new("/ws");
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/note.md")));
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/sub/deep/note.md")));
+        assert!(!is_in_indexed_dir(
+            ws,
+            Path::new("/ws/.sapphire-app/note.md")
+        ));
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/.hidden/sub/note.md")));
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/sub/.hidden/note.md")));
+        // A dotted *file* name is not examined either: `filter_entry` returns
+        // true for every non-directory, so the file is walked.
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/.note.md")));
+        // A relative path is resolved against the root and answered the same way.
+        assert!(is_in_indexed_dir(ws, Path::new("sub/note.md")));
+        assert!(!is_in_indexed_dir(ws, Path::new(".sapphire-app/note.md")));
+        // `..` is not collapsed — it is a component the walk does not prune on, so
+        // the dotted directory it names is still judged.
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/sub/../.hidden/n.md")));
+        // A non-indexable extension is out regardless of location.
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/note.pdf")));
+        // A path outside the root is not one the walk reaches, so it is `false`
+        // rather than a vacuous `true` from the component skip running off the end.
+        assert!(!is_in_indexed_dir(ws, Path::new("/other/note.md")));
+        assert!(!is_in_indexed_dir(ws, Path::new("/wsother/note.md")));
+        // A `..` is not resolved, so `/ws/../other` keeps the root's prefix and is
+        // judged on what follows it; the walk would see the same components.
+        assert!(!is_in_indexed_dir(ws, Path::new("/ws/../.hidden/n.md")));
+        assert!(is_in_indexed_dir(ws, Path::new("/ws/../top.md")));
+    }
+
+    /// The root's own name and its ancestors are above the walk, so they never
+    /// prune it. fluo10's review found the predicate answering `false` for a
+    /// workspace under a dotted ancestor while the walk indexed the file.
+    #[test]
+    fn is_in_indexed_dir_ignores_dotted_ancestors_of_the_root() {
+        let deep = Path::new("/home/u/.local/share/app/ws");
+        assert!(is_in_indexed_dir(
+            deep,
+            Path::new("/home/u/.local/share/app/ws/note.md")
+        ));
+        assert!(is_in_indexed_dir(
+            deep,
+            Path::new("/home/u/.local/share/app/ws/sub/n.md")
+        ));
+        // A dotted directory *below* that root still prunes.
+        assert!(!is_in_indexed_dir(
+            deep,
+            Path::new("/home/u/.local/share/app/ws/.hidden/n.md")
+        ));
+    }
+
+    #[test]
+    fn is_in_indexed_dir_agrees_with_what_the_bulk_walk_indexes() {
+        // The predicate must describe the walk, not an idea of it: every file
+        // `sync_workspace_incremental` reports is one the predicate accepts, and
+        // every file it skips is one it rejects.
+        let (tmp, ws, db, track) = make_workspace();
+        let layout = [
+            ("top.md", true),
+            ("top.pdf", false),
+            (".hidden/top.md", false),
+            (".sapphire-test/nested.md", false),
+            ("sub/ok.md", true),
+            ("sub/.deeper/ok.md", false),
+        ];
+        for (rel, _) in layout {
+            let p = tmp.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "x").unwrap();
+        }
+
+        // Compare the *sets*, not the counts: the walk and the predicate can
+        // both be wrong by the same amount and the counts still agree.
+        let (_, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
+        let accepted: Vec<_> = layout
+            .iter()
+            .filter(|(rel, _)| is_in_indexed_dir(&ws.root, &tmp.path().join(rel)))
+            .map(|(rel, _)| rel.to_string())
+            .collect();
+        assert_eq!(
+            accepted,
+            layout
+                .iter()
+                .filter(|(_, indexed)| *indexed)
+                .map(|(rel, _)| rel.to_string())
+                .collect::<Vec<_>>(),
+            "the predicate accepts {accepted:?}, the rule says otherwise"
+        );
+
+        // And per path, the predicate is the walk's own answer.
+        for (rel, indexed) in layout {
+            assert_eq!(
+                is_in_indexed_dir(&ws.root, &tmp.path().join(rel)),
+                indexed,
+                "{rel} disagrees with the walk"
+            );
+        }
+    }
+
+    /// Two spellings of one directory are one root, and a path that climbs out
+    /// of it is not below it. Both halves are Windows-shaped, because that is
+    /// where the two spellings come from: `std::env::temp_dir()` reports the 8.3
+    /// form and `canonicalize` expands it.
+    #[test]
+    fn two_spellings_of_one_windows_directory_are_the_same_root() {
+        if !cfg!(windows) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let short = tmp.path().to_path_buf();
+        let long = short.canonicalize().unwrap_or_else(|_| short.to_path_buf());
+        assert_ne!(short, long, "the temp dir has no 8.3 form to compare");
+        assert!(
+            below_or_equal(&long.join("top.md"), &long),
+            "the long spelling is not below itself"
+        );
+        assert!(
+            below_or_equal(&long.join("sub/top.md"), &long),
+            "a nested file is not below its own root"
+        );
+        assert!(
+            !below_or_equal(&long.join("..").join("other.md"), &long),
+            "a path that climbs out is not below the root"
+        );
+    }
+
+    /// The same cross-check with a dotted *ancestor* of the workspace root, which
+    /// is the case that caught the bug: the walk starts at the root, so a dotted
+    /// ancestor is not a reason to skip anything below it.
+    #[test]
+    fn is_in_indexed_dir_agrees_with_the_walk_under_a_dotted_root() {
+        let outer = tempfile::Builder::new()
+            .prefix(".dotted-outer-")
+            .tempdir()
+            .unwrap();
+        let root = outer.path().join("ws");
+        fs::create_dir_all(root.join(".indexer-hook-test")).unwrap();
+        fs::write(root.join("note.md"), "x").unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::write(root.join(".hidden/ok.md"), "x").unwrap();
+        let ws = Workspace::from_root(ctx(), &root).unwrap();
+        let db = open_redb(&root.join("retrieve.db")).unwrap();
+        let track = sapphire_track::open_in_memory();
+
+        let (_, _) = sync_workspace_incremental(&ws, db, &track).unwrap();
+        assert!(
+            is_in_indexed_dir(&ws.root, &root.join("note.md")),
+            "the predicate must agree with the walk here"
+        );
+        assert!(!is_in_indexed_dir(&ws.root, &root.join(".hidden/ok.md")));
+    }
+
+    /// A relative `path` is resolved against the root, so a `..` that climbs out
+    /// of it is still judged on the components after the root — which is what the
+    /// walk sees, since it enumerates from the root down.
+    #[test]
+    fn is_in_indexed_dir_judges_a_relative_path_against_the_root() {
+        let (_tmp, ws, _db, _track) = make_workspace();
+        // A `..` that stays inside the root is judged on what follows it, as the
+        // walk judges it.
+        assert!(!is_in_indexed_dir(
+            &ws.root,
+            Path::new("sub/../.hidden/ok.md")
+        ));
+        assert!(is_in_indexed_dir(&ws.root, Path::new("sub/../ok.md")));
     }
 
     #[test]

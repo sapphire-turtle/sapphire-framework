@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.32.1](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-server-v0.32.0...sapphire-framework-server-v0.32.1) - 2027-01-02
+
+### Other
+
+- *(changelog)* name the sapphire-framework workspace, not sapphire-workspace
+- Merge pull request #490 from sapphire-turtle/maintain/sapphire-framework-488-admit-race
+- *(sync)* name the #488 test for what it asserts, and pin the pre-state
+- merge main into the #488 race fix
+- *(sync)* settle the first dial before a test rewrites the device ledger
+
 ## [0.32.0](https://github.com/sapphire-turtle/sapphire-framework/compare/sapphire-framework-server-v0.31.0...sapphire-framework-server-v0.32.0) - 2026-12-25
 
 ### Added
